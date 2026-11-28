@@ -78,6 +78,21 @@ private:
     std::atomic<long long> simGeneradas{0};
     std::atomic<long long> simInicioEpoch{0};
 
+    // Automatización: despacho de unidades y resolución de atenciones.
+    std::mutex autoMutex;
+    std::thread autoHilo;
+    std::atomic<bool> autoActiva{false};
+    std::atomic<bool> autoDetener{false};
+    std::atomic<double> autoMinutosPorSegundo{1.0};
+    std::atomic<long long> autoDespachos{0};
+    std::atomic<long long> autoResueltas{0};
+
+    void hiloAutomatizacion();
+    void despacharSinBloqueo();
+    void resolverSinBloqueo(double minutos);
+    nlohmann::json despachosDe(const std::string &id) const;
+    nlohmann::json estadoAutomatizacionSinBloqueo() const;
+
     static std::string normalizarDepartamento(const std::string &valor);
     static bool departamentoValido(const std::string &departamento);
     static int leerEntero(const nlohmann::json &datos, const char *clave,
@@ -139,6 +154,12 @@ public:
     nlohmann::json inicializarOperacion(int unidadesPorDepartamento,
                                         int emergenciasIniciales);
     nlohmann::json cargarEstadoDesdeBD();
+
+    // Auto-despacho y auto-resolución de atenciones.
+    nlohmann::json iniciarAutomatizacion(double minutosPorSegundo = 1.0);
+    nlohmann::json detenerAutomatizacion();
+    nlohmann::json estadoAutomatizacion() const;
+    nlohmann::json pasoAutomatizacion(double minutos = 1.0);
 
     // Encuestas (se persisten desde el servidor, que es dueño del ABB).
     nlohmann::json guardarEncuesta(const nlohmann::json &datos);

@@ -266,6 +266,7 @@ ServicioOperaciones::ServicioOperaciones()
 
 ServicioOperaciones::~ServicioOperaciones() {
     detenerSimulacion();
+    detenerAutomatizacion();
 }
 
 std::string ServicioOperaciones::normalizarDepartamento(const std::string &valor) {
@@ -409,6 +410,17 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
         }
     }
     item["atenciones"] = atenciones;
+    const json despachos = despachosDe(emergencia.getId());
+    item["despachos"] = despachos;
+    bool enCamino = false;
+    bool atendiendo = false;
+    for (const json &despacho : despachos) {
+        const std::string estado = despacho.value("estado", "");
+        enCamino = enCamino || estado == "en_camino";
+        atendiendo = atendiendo || estado == "atendiendo";
+    }
+    item["estado_operativo"] =
+        enCamino ? "en_camino" : atendiendo ? "atendiendo" : todasAtendidas ? "atendida" : "pendiente";
     item["unidad"] = registro.unidad.empty() ? json(nullptr) : json(registro.unidad);
     if (registro.ruta.valida()) {
         json puntos = json::array();
@@ -429,6 +441,27 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
     item["proveedor"] = emergencia.getProveedor();
     item["modelo"] = emergencia.getModelo();
     return item;
+}
+
+json ServicioOperaciones::despachosDe(const std::string &id) const {
+    json lista = json::array();
+    const double escala = std::max(0.01, autoMinutosPorSegundo.load());
+    for (const AtencionVista &atencion : recursos.listarAtencionesActivas()) {
+        if (atencion.idUsuario != id) {
+            continue;
+        }
+        const double restanteMin =
+            atencion.tiempoLlegadaRestante + atencion.tiempoAtencionRestante;
+        lista.push_back({
+            {"departamento", atencion.departamento},
+            {"unidad", atencion.idUnidad},
+            {"estado", atencion.estado == EstadoAtencion::EnCamino ? "en_camino" : "atendiendo"},
+            {"eta_min", atencion.tiempoLlegadaRestante},
+            {"restante_min", restanteMin},
+            {"restante_seg", restanteMin / escala},
+        });
+    }
+    return lista;
 }
 
 json ServicioOperaciones::unidadAJson(const UnidadVista &unidad) const {
@@ -882,6 +915,21 @@ json ServicioOperaciones::atender(const std::string &id,
         if (registro.atenciones[normalizado]) {
             return aJson(registro);
         }
+        // Si el auto-despacho ya envió una unidad, el operador puede cerrar la
+        // atención en ese instante sin esperar a que termine la ruta.
+        if (recursos.atencionActiva(id, normalizado)) {
+            std::string idUnidad;
+            recursos.finalizarAtencion(id, normalizado, idUnidad);
+            registro.atenciones[normalizado] = true;
+            if (registro.unidad == idUnidad) {
+                registro.unidad.clear();
+            }
+            const json item = aJson(registro);
+            auditoria.guardarEmergencia(item);
+            auditoria.registrar("panel", "emergencia.atendida", "emergencia", id,
+                                item, registro.emergencia.getSeveridad());
+            return item;
+        }
         if (!mapaCargado) {
             throw ErrorOperacion(
                 503, "Error de configuración: no hay un mapa vial cargado; no se puede asignar unidad.");
@@ -927,6 +975,26 @@ json ServicioOperaciones::atender(const std::string &id,
         }
         registro.atenciones[normalizado] = true;
     } else {
+        if (recursos.atencionActiva(id, normalizado)) {
+            std::string idUnidad;
+            recursos.finalizarAtencion(id, normalizado, idUnidad);
+            if (registro.unidad == idUnidad) {
+                registro.unidad.clear();
+                registro.ruta = Ruta();
+                registro.etaMin = -1.0;
+            }
+            registro.atenciones[normalizado] = false;
+            Usuario usuario(registro.emergencia.getUbicacion(),
+                            registro.emergencia.getTelefonoReportante(),
+                            registro.emergencia.getSeveridad(), normalizado);
+            usuario.setId(id);
+            gestor.registrarUsuario(usuario);
+            const json item = aJson(registro);
+            auditoria.guardarEmergencia(item);
+            auditoria.registrar("panel", "emergencia.reabierta", "emergencia", id,
+                                item, registro.emergencia.getSeveridad());
+            return item;
+        }
         registro.atenciones[normalizado] = false;
         if (!registro.unidad.empty()) {
             std::string idUnidad = registro.unidad;
@@ -1199,6 +1267,231 @@ json ServicioOperaciones::estadoSimulacion() const {
     return estado;
 }
 
+void ServicioOperaciones::despacharSinBloqueo() {
+    if (!mapaCargado) {
+        return;
+    }
+
+    std::vector<std::pair<std::string, Registro *>> pendientes;
+    for (auto &par : registros) {
+        if (par.second.tieneUbicacion) {
+            pendientes.emplace_back(par.first, &par.second);
+        }
+    }
+    std::sort(pendientes.begin(), pendientes.end(),
+              [](const auto &izquierda, const auto &derecha) {
+                  const Registro &a = *izquierda.second;
+                  const Registro &b = *derecha.second;
+                  if (a.emergencia.getSeveridad() != b.emergencia.getSeveridad()) {
+                      return a.emergencia.getSeveridad() < b.emergencia.getSeveridad();
+                  }
+                  if (a.emergencia.getFechaHora() != b.emergencia.getFechaHora()) {
+                      return a.emergencia.getFechaHora() < b.emergencia.getFechaHora();
+                  }
+                  return izquierda.first < derecha.first;
+              });
+
+    for (const auto &par : pendientes) {
+        const std::string &id = par.first;
+        Registro &registro = *par.second;
+        for (const std::string &departamento :
+             registro.emergencia.getDepartamentos()) {
+            if (registro.atenciones[departamento] ||
+                recursos.atencionActiva(id, departamento)) {
+                continue;
+            }
+
+            Usuario usuario(registro.emergencia.getUbicacion(),
+                            registro.emergencia.getTelefonoReportante(),
+                            registro.emergencia.getSeveridad(), departamento);
+            usuario.setId(id);
+
+            Usuario extraido;
+            if (!gestor.atenderPorId(departamento, id, extraido)) {
+                continue; // ya no está en la cola de ese departamento
+            }
+
+            std::string idUnidad;
+            Ruta ruta;
+            double etaMin = -1.0;
+            ResultadoAsignacion resultado = ResultadoAsignacion::SinRutaVial;
+            try {
+                resultado = recursos.asignarUnidadVial(usuario, idUnidad, ruta, etaMin);
+            } catch (const std::exception &) {
+                gestor.registrarUsuario(usuario);
+                continue;
+            }
+            if (resultado != ResultadoAsignacion::Asignada) {
+                gestor.registrarUsuario(usuario);
+                continue;
+            }
+
+            if (registro.unidad.empty()) {
+                registro.unidad = idUnidad;
+            }
+            registro.ruta = ruta;
+            registro.etaMin = etaMin;
+            ++autoDespachos;
+
+            const json item = aJson(registro);
+            auditoria.guardarEmergencia(item);
+            auditoria.registrar("automatizacion", "despacho.asignado", "emergencia",
+                                id, item, registro.emergencia.getSeveridad());
+            for (const UnidadVista &unidad : recursos.listarUnidades()) {
+                if (unidad.id == idUnidad) {
+                    const json unidadJson = unidadAJson(unidad);
+                    auditoria.guardarUnidad(unidadJson);
+                    auditoria.registrar("automatizacion", "unidad.despachada", "unidad",
+                                        idUnidad, unidadJson,
+                                        registro.emergencia.getSeveridad());
+                    break;
+                }
+            }
+        }
+    }
+}
+
+void ServicioOperaciones::resolverSinBloqueo(double minutos) {
+    const std::vector<AtencionCompletada> completadas =
+        recursos.avanzarTiempoConEventos(minutos);
+    for (const AtencionCompletada &completada : completadas) {
+        auto it = registros.find(completada.idUsuario);
+        if (it == registros.end()) {
+            continue;
+        }
+        Registro &registro = it->second;
+        if (registro.atenciones[completada.departamento]) {
+            continue;
+        }
+        registro.atenciones[completada.departamento] = true;
+        if (registro.unidad == completada.idUnidad) {
+            registro.unidad.clear();
+        }
+        ++autoResueltas;
+
+        const json item = aJson(registro);
+        auditoria.guardarEmergencia(item);
+        auditoria.registrar("automatizacion", "atencion.resuelta", "emergencia",
+                            completada.idUsuario, item,
+                            registro.emergencia.getSeveridad());
+        for (const UnidadVista &unidad : recursos.listarUnidades()) {
+            if (unidad.id == completada.idUnidad) {
+                const json unidadJson = unidadAJson(unidad);
+                auditoria.guardarUnidad(unidadJson);
+                auditoria.registrar("automatizacion", "unidad.liberada", "unidad",
+                                    completada.idUnidad, unidadJson,
+                                    registro.emergencia.getSeveridad());
+                break;
+            }
+        }
+    }
+}
+
+json ServicioOperaciones::estadoAutomatizacionSinBloqueo() const {
+    const std::vector<AtencionVista> atenciones = recursos.listarAtencionesActivas();
+    int enCamino = 0;
+    int atendiendo = 0;
+    for (const AtencionVista &atencion : atenciones) {
+        if (atencion.estado == EstadoAtencion::EnCamino) {
+            ++enCamino;
+        } else {
+            ++atendiendo;
+        }
+    }
+    int pendientes = 0;
+    for (const auto &par : registros) {
+        bool terminada = true;
+        for (const std::string &departamento :
+             par.second.emergencia.getDepartamentos()) {
+            const auto atencion = par.second.atenciones.find(departamento);
+            if (atencion == par.second.atenciones.end() || !atencion->second) {
+                terminada = false;
+                break;
+            }
+        }
+        if (!terminada) {
+            ++pendientes;
+        }
+    }
+    return {
+        {"activa", autoActiva.load()},
+        {"minutos_por_segundo", autoMinutosPorSegundo.load()},
+        {"despachos_activos", atenciones.size()},
+        {"en_camino", enCamino},
+        {"atendiendo", atendiendo},
+        {"despachos", autoDespachos.load()},
+        {"resueltas", autoResueltas.load()},
+        {"emergencias", registros.size()},
+        {"pendientes", pendientes},
+    };
+}
+
+json ServicioOperaciones::pasoAutomatizacion(double minutos) {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    resolverSinBloqueo(std::max(0.0, minutos));
+    despacharSinBloqueo();
+    return estadoAutomatizacionSinBloqueo();
+}
+
+void ServicioOperaciones::hiloAutomatizacion() {
+    while (!autoDetener.load()) {
+        for (int decima = 0; decima < 10 && !autoDetener.load(); ++decima) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (autoDetener.load()) {
+            break;
+        }
+        try {
+            pasoAutomatizacion(autoMinutosPorSegundo.load());
+        } catch (const std::exception &excepcion) {
+            auditoria.registrar("automatizacion", "automatizacion.error",
+                                "automatizacion", "",
+                                {{"mensaje", excepcion.what()}}, 0);
+        }
+    }
+    autoActiva.store(false);
+}
+
+json ServicioOperaciones::iniciarAutomatizacion(double minutosPorSegundo) {
+    std::lock_guard<std::mutex> bloqueo(autoMutex);
+    autoMinutosPorSegundo.store(
+        std::max(0.05, std::min(60.0, minutosPorSegundo)));
+    if (autoActiva.load()) {
+        return estadoAutomatizacion();
+    }
+    if (autoHilo.joinable()) {
+        autoHilo.join();
+    }
+    autoDetener.store(false);
+    autoActiva.store(true);
+    autoHilo = std::thread([this]() { hiloAutomatizacion(); });
+    auditoria.registrar("panel", "automatizacion.iniciada", "automatizacion", "",
+                        {{"minutos_por_segundo", autoMinutosPorSegundo.load()}}, 0);
+    return estadoAutomatizacion();
+}
+
+json ServicioOperaciones::detenerAutomatizacion() {
+    autoDetener.store(true);
+    if (autoHilo.joinable()) {
+        if (autoHilo.get_id() == std::this_thread::get_id()) {
+            autoHilo.detach();
+        } else {
+            autoHilo.join();
+        }
+    }
+    if (autoActiva.load()) {
+        autoActiva.store(false);
+        auditoria.registrar("panel", "automatizacion.detenida", "automatizacion", "",
+                            {{"resueltas", autoResueltas.load()}}, 0);
+    }
+    return estadoAutomatizacion();
+}
+
+json ServicioOperaciones::estadoAutomatizacion() const {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    return estadoAutomatizacionSinBloqueo();
+}
+
 json ServicioOperaciones::regenerarFlota(int unidadesPorDepartamento, bool persistir) {
     std::lock_guard<std::mutex> bloqueo(mutex);
     if (!mapaCargado) {
@@ -1207,7 +1500,26 @@ json ServicioOperaciones::regenerarFlota(int unidadesPorDepartamento, bool persi
     const int cantidad = std::max(1, std::min(20, unidadesPorDepartamento));
     recursos = GestorRecursos();
     recursos.setMapa(&mapa);
-        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
+    recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
+
+    // Al cambiar la flota se pierden las atenciones activas: se reconstruye la
+    // cola con todo lo que sigue pendiente para que el auto-despacho lo retome.
+    gestor = GestorDepartamentos();
+    for (const auto &par : registros) {
+        const Registro &registro = par.second;
+        for (const std::string &departamento :
+             registro.emergencia.getDepartamentos()) {
+            const auto atencion = registro.atenciones.find(departamento);
+            if (atencion != registro.atenciones.end() && atencion->second) {
+                continue;
+            }
+            Usuario usuario(registro.emergencia.getUbicacion(),
+                            registro.emergencia.getTelefonoReportante(),
+                            registro.emergencia.getSeveridad(), departamento);
+            usuario.setId(par.first);
+            gestor.registrarUsuario(usuario);
+        }
+    }
 
     for (const std::string &departamento : DEPARTAMENTOS) {
         const std::string prefijo = PREFIJO_DEPARTAMENTO(departamento);
@@ -1264,6 +1576,8 @@ void ServicioOperaciones::reiniciar() {
     contador = 1000;
     gestor = GestorDepartamentos();
     recursos = GestorRecursos();
+    autoDespachos.store(0);
+    autoResueltas.store(0);
     if (mapaCargado) {
         recursos.setMapa(&mapa);
         recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
@@ -1290,7 +1604,7 @@ json ServicioOperaciones::cargarEstadoDesdeBD() {
         recursos = GestorRecursos();
         if (mapaCargado) {
             recursos.setMapa(&mapa);
-        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
+            recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
         }
         for (const json &item : unidades) {
             const std::string departamento =
@@ -1403,11 +1717,23 @@ void ServicioOperaciones::rehidratarEmergencia(const json &item) {
             registro.atenciones[it.key()] = it.value().get<bool>();
         }
     }
+    // Si la emergencia quedó pendiente, el auto-despacho la vuelve a asignar con
+    // una unidad libre; no se conserva una asignación vieja sin atención activa.
+    bool pendiente = false;
+    for (const std::string &departamento : departamentos) {
+        const auto atencion = registro.atenciones.find(departamento);
+        if (atencion == registro.atenciones.end() || !atencion->second) {
+            pendiente = true;
+            break;
+        }
+    }
+    if (pendiente) {
+        registro.unidad.clear();
+        registro.ruta = Ruta();
+        registro.etaMin = -1.0;
+    }
     registros[id] = registro;
 
-    if (!registro.unidad.empty()) {
-        recursos.marcarAsignada(registro.unidad, true);
-    }
     if (severidad >= 1 && severidad <= 5) {
         for (const std::string &departamento : departamentos) {
             const auto atencion = registro.atenciones.find(departamento);

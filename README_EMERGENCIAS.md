@@ -250,6 +250,8 @@ Fuerza la carga del modelo de Laya en memoria.
 | `GET` | `/api/mapa` | Localidades, red vial y bbox de Bogotá |
 | `POST` | `/api/simulacion/paso` | Generar emergencias aleatorias |
 | `POST` | `/api/simulacion/iniciar` / `detener` | Generador automático |
+| `GET` | `/api/automatizacion/estado` | Auto-despacho y atenciones activas |
+| `POST` | `/api/automatizacion/iniciar` / `detener` / `paso` | Control del auto-despacho |
 | `POST` | `/api/flota/regenerar` | Flota aleatoria por zona |
 | `POST` | `/api/operaciones/inicializar` | Reiniciar y sembrar flota + emergencias |
 | `POST` | `/api/operaciones/reiniciar` | Reiniciar colas y unidades |
@@ -307,6 +309,8 @@ confianza, proveedor, modelo, teléfono del reportante y coordenadas lat/lng.
 | `MAPA_FILE` | `/app/config/mapa.json` | Mapa real de Bogotá |
 | `DATABASE_URL` | `postgresql://sge:sge@postgres:5432/sge` | PostgreSQL (vacío = sin auditoría) |
 | `SIMULACION_INICIAL` | `1` | Sembrar flota y emergencias al arrancar |
+| `AUTODESPACHO` | `1` | Asignar y resolver atenciones automáticamente |
+| `MINUTOS_POR_SEGUNDO` | `1` | Minutos simulados por segundo real |
 | `CPP_API_PUERTO` | `9000` | Puerto del motor C++ en el host |
 | `CLASIFICADOR_PUERTO` | `8100` | Puerto del clasificador/panel en el host |
 | `CLASIFICADOR_URL` | `http://127.0.0.1:8100` | URL que usa la consola C++ |

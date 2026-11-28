@@ -120,6 +120,20 @@ int main() {
     }
     std::cout << "Encuestas cargadas: " << arbolEncuestas.getCantidad() << ".\n";
 
+    // Auto-despacho y auto-resolución: cada segundo avanza el reloj de las
+    // atenciones y asigna unidades libres a las emergencias pendientes.
+    if (variableEntorno("AUTODESPACHO", "1") != "0") {
+        double minutosPorSegundo = 1.0;
+        try {
+            minutosPorSegundo = std::stod(variableEntorno("MINUTOS_POR_SEGUNDO", "1"));
+        } catch (const std::exception &) {
+            minutosPorSegundo = 1.0;
+        }
+        servicio.iniciarAutomatizacion(minutosPorSegundo);
+        std::cout << "Auto-despacho activo (" << minutosPorSegundo
+                  << " min simulados por segundo).\n";
+    }
+
     int puerto = 9000;
     try {
         puerto = std::stoi(variableEntorno("CPP_API_PORT", "9000"));
@@ -146,7 +160,8 @@ int main() {
                        {"servicio", "core-cpp"},
                        {"mapa", true},
                        {"auditoria", servicio.estadoAuditoria()},
-                       {"simulacion", simulacion}});
+                       {"simulacion", simulacion},
+                       {"automatizacion", servicio.estadoAutomatizacion()}});
         } catch (const std::exception &excepcion) {
             responder(res, 500, {{"detail", excepcion.what()}});
         }
@@ -378,6 +393,46 @@ int main() {
                          responder(res, 500, {{"detail", excepcion.what()}});
                      }
                  });
+
+    servidor.Get("/api/automatizacion/estado",
+                 [&servicio](const httplib::Request &, httplib::Response &res) {
+                     try {
+                         responder(res, 200, servicio.estadoAutomatizacion());
+                     } catch (const std::exception &excepcion) {
+                         responder(res, 500, {{"detail", excepcion.what()}});
+                     }
+                 });
+
+    servidor.Post("/api/automatizacion/iniciar",
+                  [&servicio](const httplib::Request &req, httplib::Response &res) {
+                      try {
+                          const json datos = leerCuerpo(req);
+                          const double escala = datos.value("minutos_por_segundo", 1.0);
+                          responder(res, 200, servicio.iniciarAutomatizacion(escala));
+                      } catch (const std::exception &excepcion) {
+                          responder(res, 500, {{"detail", excepcion.what()}});
+                      }
+                  });
+
+    servidor.Post("/api/automatizacion/detener",
+                  [&servicio](const httplib::Request &, httplib::Response &res) {
+                      try {
+                          responder(res, 200, servicio.detenerAutomatizacion());
+                      } catch (const std::exception &excepcion) {
+                          responder(res, 500, {{"detail", excepcion.what()}});
+                      }
+                  });
+
+    servidor.Post("/api/automatizacion/paso",
+                  [&servicio](const httplib::Request &req, httplib::Response &res) {
+                      try {
+                          const json datos = leerCuerpo(req);
+                          const double minutos = datos.value("minutos", 1.0);
+                          responder(res, 200, servicio.pasoAutomatizacion(minutos));
+                      } catch (const std::exception &excepcion) {
+                          responder(res, 500, {{"detail", excepcion.what()}});
+                      }
+                  });
 
     servidor.Get("/api/auditoria",
                  [&servicio](const httplib::Request &req, httplib::Response &res) {

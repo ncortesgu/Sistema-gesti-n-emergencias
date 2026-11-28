@@ -174,6 +174,7 @@ bool GestorRecursos::asignarUnidad(Usuario& usuario, std::string& idUnidad) {
     AtencionActiva atencion{
         usuario.getId(),
         mejorUnidad->getId(),
+        usuario.getDepartamento(),
         tiempoLlegada,
         tiempoResolucion,
         EstadoAtencion::EnCamino
@@ -262,8 +263,9 @@ ResultadoAsignacion GestorRecursos::asignarUnidadVial(Usuario& usuario, std::str
 
     mejorUnidad->setAsignada(true);
     idUnidad = mejorUnidad->getId();
-    atencionesActivas.push_back(AtencionActiva{usuario.getId(), mejorUnidad->getId(), mejorLlegada,
-                                               tiempoResolucion, EstadoAtencion::EnCamino});
+    atencionesActivas.push_back(AtencionActiva{
+        usuario.getId(), mejorUnidad->getId(), usuario.getDepartamento(), mejorLlegada,
+        tiempoResolucion, EstadoAtencion::EnCamino});
     return ResultadoAsignacion::Asignada;
 }
 
@@ -315,12 +317,17 @@ bool GestorRecursos::liberarUnidad(std::string& idUnidad) {
 
 // Avanzar el reloj de la simulación
 void GestorRecursos::avanzarTiempo(double minutos) {
-    if (minutos < 0.0) {
+    (void)avanzarTiempoConEventos(minutos);
+}
+
+std::vector<AtencionCompletada> GestorRecursos::avanzarTiempoConEventos(double minutos) {
+    if (!std::isfinite(minutos) || minutos < 0.0) {
         throw std::invalid_argument(
             "El tiempo de avance no puede ser negativo."
         );
     }
 
+    std::vector<AtencionCompletada> completadas;
     auto it = atencionesActivas.begin();
 
     while (it != atencionesActivas.end()) {
@@ -347,20 +354,54 @@ void GestorRecursos::avanzarTiempo(double minutos) {
                 ++it;
                 continue;
             }
-            std::cout << "Tiempo de atencion restante: "
-                      << it->tiempoAtencionRestante << " minutos.\n";
-            std::cout << it->idUnidad << " ha terminado de atender a "
-                      << it->idUsuario << ".\n";
-            // La atención ha terminado.
+            completadas.push_back(AtencionCompletada{
+                it->idUsuario, it->idUnidad, it->departamento});
             liberarUnidad(it->idUnidad);
-
-            std::cout << "Atencion finalizada para el usuario "
-                      << it->idUsuario << ".\n";
-
-            // Eliminar la atención activa de forma segura.
             it = atencionesActivas.erase(it);
         }
     }
+    return completadas;
+}
+
+std::vector<AtencionVista> GestorRecursos::listarAtencionesActivas() const {
+    std::vector<AtencionVista> lista;
+    lista.reserve(atencionesActivas.size());
+    for (const AtencionActiva &atencion : atencionesActivas) {
+        lista.push_back(AtencionVista{
+            atencion.idUsuario,
+            atencion.idUnidad,
+            atencion.departamento,
+            atencion.tiempoLlegadaRestante,
+            atencion.tiempoAtencionRestante,
+            atencion.estado,
+        });
+    }
+    return lista;
+}
+
+bool GestorRecursos::atencionActiva(const std::string& idUsuario,
+                                    const std::string& departamento) const {
+    return std::any_of(
+        atencionesActivas.begin(), atencionesActivas.end(),
+        [&](const AtencionActiva &atencion) {
+            return atencion.idUsuario == idUsuario &&
+                   atencion.departamento == departamento;
+        });
+}
+
+bool GestorRecursos::finalizarAtencion(const std::string& idUsuario,
+                                       const std::string& departamento,
+                                       std::string& idUnidad) {
+    for (auto it = atencionesActivas.begin(); it != atencionesActivas.end(); ++it) {
+        if (it->idUsuario != idUsuario || it->departamento != departamento) {
+            continue;
+        }
+        idUnidad = it->idUnidad;
+        liberarUnidad(idUnidad);
+        atencionesActivas.erase(it);
+        return true;
+    }
+    return false;
 }
 
 void GestorRecursos::infoUnidad(

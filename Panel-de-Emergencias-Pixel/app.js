@@ -74,6 +74,10 @@ const DEFAULT_ENDPOINTS = {
   simulacionPaso: '/api/simulacion/paso',
   simulacionIniciar: '/api/simulacion/iniciar',
   simulacionDetener: '/api/simulacion/detener',
+  automatizacionEstado: '/api/automatizacion/estado',
+  automatizacionIniciar: '/api/automatizacion/iniciar',
+  automatizacionDetener: '/api/automatizacion/detener',
+  automatizacionPaso: '/api/automatizacion/paso',
   flotaRegenerar: '/api/flota/regenerar',
   inicializar: '/api/operaciones/inicializar',
   encuestas: '/api/encuestas',
@@ -282,6 +286,12 @@ const state = {
     error: null,
     loading: false,
     interval: 15
+  },
+  automation: {
+    status: 'idle',
+    data: null,
+    error: null,
+    loading: false
   },
   lastAttended: null,
   attending: null,
@@ -1009,6 +1019,7 @@ function renderStatusView() {
           ${renderReadinessRow('Procesamiento de audio', 'POST /procesar-audio', audioCheck)}
           ${renderReadinessRow('Colas y mapa', '/api/colas · /api/mapa', queuesReadiness)}
           ${renderReadinessRow('Auditoría PostgreSQL', 'auditoria.eventos · triggers', readinessFrom(findCheck(['auditoria', 'auditoria_postgres', 'postgres'])))}
+          ${renderReadinessRow('Auto-despacho', '/api/automatizacion/estado', readinessFrom(findCheck(['automatizacion', 'automatization'])))}
           ${renderReadinessRow('Simulación', '/api/simulacion/estado', readinessFrom(findCheck(['simulacion', 'simulation'])))}
         </div>
         <p class="readiness-foot">La comprobación de clasificación se completa al enviar un reporte. Nunca se simula una clasificación real.</p>
@@ -2417,6 +2428,8 @@ function normalizeQueueItem(raw, hint) {
     departamento_zona: stringValue(pickValue(objects, ['departamento_zona'])) || null,
     simulada: Boolean(pickValue(objects, ['simulada', 'simulado'])) || stringValue(pickValue(objects, ['origen'])) === 'simulacion',
     ruta: isObject(raw.ruta) ? raw.ruta : null,
+    despachos: Array.isArray(raw.despachos) ? raw.despachos.filter(isObject) : [],
+    estado_operativo: stringValue(pickValue(objects, ['estado_operativo'])) || 'pendiente',
     eta_min: firstNumber(pickValue(objects, ['eta_min', 'eta', 'minutos_llegada'])),
     atenciones: parseAttendances(raw, departments, hint),
     unidad: unit || null,
@@ -2452,6 +2465,10 @@ function mergeQueueItems(map, item) {
   existing.ruta = existing.ruta || item.ruta;
   existing.eta_min = existing.eta_min ?? item.eta_min;
   existing.simulada = existing.simulada || item.simulada;
+  if (item.despachos?.length) existing.despachos = item.despachos;
+  if (item.estado_operativo && item.estado_operativo !== 'pendiente') {
+    existing.estado_operativo = item.estado_operativo;
+  }
   if ((item.severidad || 99) < (existing.severidad || 99)) {
     existing.severidad = item.severidad;
     existing.fecha = item.fecha;
@@ -2742,6 +2759,15 @@ function filterQueueItems() {
   });
 }
 
+function despachoBadges(item) {
+  return (item.despachos || []).map((despacho) => {
+    const segundos = Number(despacho.restante_seg);
+    const eta = Number.isFinite(segundos) ? ` · ${Math.max(0, Math.ceil(segundos))} s` : '';
+    const estado = despacho.estado === 'atendiendo' ? 'ATENDIENDO' : 'EN CAMINO';
+    return `<span class="badge badge-info">${icon(despacho.estado === 'atendiendo' ? 'shield' : 'location')}${estado} · ${escapeHtml(despacho.unidad || '')}${eta}</span>`;
+  }).join('');
+}
+
 function queueRowHtml(item, index) {
   const activeDepartments = remainingDepartments(item);
   const attendedDepartments = (item.departamentos || []).filter((department) => isAttended(item, department));
@@ -2757,7 +2783,7 @@ function queueRowHtml(item, index) {
         ${severityTag(item.severidad)}
         ${(item.departamentos || []).map(deptChip).join('')}
         ${confidence !== null && confidence < 60 ? '<span class="badge badge-warn">REVISAR</span>' : ''}
-        
+        ${despachoBadges(item)}
       </div>
       <p class="queue-text"><span class="queue-id">${escapeHtml(item.id)}</span> · ${escapeHtml(truncate(item.texto || 'Sin descripción', 260))}</p>
       <div class="queue-meta">
@@ -2998,6 +3024,27 @@ async function loadSimulationState(options = {}) {
   }
 }
 
+async function loadAutomationState(options = {}) {
+  try {
+    const payload = await apiRequest(endpointFor('automatizacionEstado'), { timeout: 15000 });
+    state.automation = {
+      status: 'ready',
+      data: payload,
+      error: null,
+      loading: false
+    };
+    return true;
+  } catch (error) {
+    state.automation = {
+      ...state.automation,
+      status: state.automation.data ? 'ready' : 'error',
+      error: readableError(error),
+      loading: false
+    };
+    return false;
+  }
+}
+
 function tileLayer() {
   return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19,
@@ -3173,9 +3220,15 @@ function updateMapSide() {
       ? `<strong class="${sim.activa ? 'text-ok' : 'text-muted'}">${sim.activa ? 'SIMULANDO' : 'DETENIDA'}</strong> · ${sim.generadas || 0} generadas · ${sim.emergencias || 0} en sistema · ${sim.zonas || 0} zonas`
       : 'Sin datos de simulación.';
   }
+  const autoStatus = document.getElementById('auto-status');
+  if (autoStatus) {
+    const auto = state.automation.data;
+    autoStatus.innerHTML = auto
+      ? `<strong class="${auto.activa ? 'text-ok' : 'text-muted'}">${auto.activa ? 'AUTOMÁTICO' : 'MANUAL'}</strong> · ${auto.despachos_activos || 0} en curso · ${auto.en_camino || 0} en camino · ${auto.atendiendo || 0} atendiendo · ${auto.resueltas || 0} resueltas`
+      : 'Sin datos de automatización.';
+  }
   const audit = document.getElementById('map-audit-note');
   if (audit) {
-    const info = state.health.data?.checks ? null : null;
     audit.textContent = 'Auditoría en PostgreSQL · trazabilidad completa';
   }
   refreshTacticalLayers();
@@ -3195,6 +3248,7 @@ function renderMapView() {
     ? zones.map((zone) => `<div class="zone-row"><span class="legend-block" style="background:${DEPT_COLORS[zone.departamentos?.[0]] || DEPT_COLORS.sin_asignar}"></span><div><strong>${escapeHtml(zone.nombre)}</strong><span>${zone.departamentos.map(departmentLabel).join(' ? ')}</span></div><span class="mono">${(items.filter((item) => item.zona === zone.id).length)}</span></div>`).join('')
     : '<div class="empty-inline">Cargando localidades?</div>';
   const sim = state.simulation.data;
+  const auto = state.automation.data;
   return `<section aria-labelledby="map-title">
     <div class="page-head">
       <div class="page-head-main">
@@ -3267,6 +3321,22 @@ function renderMapView() {
           </div>
           <p class="map-mode-note" id="map-audit-note">Auditoría en PostgreSQL · trazabilidad completa</p>
         </section>
+        <section class="panel automation-panel">
+          <div class="panel-head">
+            <div><h2 class="panel-title">${icon('shield')}Auto-despacho</h2><span class="panel-kicker">Asigna y resuelve</span></div>
+            <span class="live-tag ${auto?.activa ? 'is-live' : 'is-warn'}">${auto?.activa ? 'ACTIVO' : 'DETENIDO'}</span>
+          </div>
+          <div class="sim-status" id="auto-status">${auto ? `<strong class="${auto.activa ? 'text-ok' : 'text-muted'}">${auto.activa ? 'AUTOMÁTICO' : 'MANUAL'}</strong> · ${auto.despachos_activos || 0} en curso · ${auto.en_camino || 0} en camino · ${auto.atendiendo || 0} atendiendo · ${auto.resueltas || 0} resueltas` : 'Sin datos de automatización.'}</div>
+          <div class="form-grid">
+            <label class="field"><span class="field-label">Minutos / segundo</span><input id="auto-speed" class="input" type="number" min="0.1" max="60" step="0.1" value="${escapeHtml(auto?.minutos_por_segundo || 1)}" data-field="auto-speed"></label>
+          </div>
+          <div class="sim-actions">
+            <button type="button" class="btn btn-small btn-primary" data-action="auto-start">${icon('play')}Activar</button>
+            <button type="button" class="btn btn-small btn-secondary" data-action="auto-stop">${icon('stop')}Pausar</button>
+            <button type="button" class="btn btn-small btn-secondary" data-action="auto-step">${icon('spark')}Avanzar 1 min</button>
+          </div>
+          <p class="map-mode-note">El motor toma la emergencia más grave, le asigna la unidad con menor ETA y la resuelve al terminar la ruta y la atención.</p>
+        </section>
         <section class="panel">
           <div class="panel-head">
             <div><h2 class="panel-title">${icon('shield')}Unidades</h2><span class="panel-kicker">${units.length} en vista</span></div>
@@ -3289,7 +3359,8 @@ async function routeMap(token) {
     state.mapData.status === 'idle' ? loadMapData({ silent: true }) : Promise.resolve(true),
     queueNeedsLoad() ? loadQueues({ silent: Boolean(state.queues.data.length) }) : Promise.resolve(true),
     unitNeedsLoad() ? loadUnits({ silent: Boolean(state.units.data.length) }) : Promise.resolve(true),
-    loadSimulationState()
+    loadSimulationState(),
+    loadAutomationState()
   ]);
   if (token !== routeToken) return;
   showView(renderMapView(), false);
@@ -3297,7 +3368,7 @@ async function routeMap(token) {
   ensureLocalities();
   updateMapSide();
   startPolling(async () => {
-    await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true }), loadSimulationState()]);
+    await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true }), loadSimulationState(), loadAutomationState()]);
     if (token === routeToken && activeRoute.name === 'mapa') updateMapSide();
   }, state.config.refreshSec * 1000);
 }
@@ -3415,6 +3486,7 @@ function renderDetailView(item) {
             <span class="badge badge-info">REAL</span>
           </div>
           <div class="detail-queue-list">${queueMembership}</div>
+          ${(item.despachos || []).length ? `<div class="dispatch-list">${item.despachos.map((despacho) => `<div class="about-row"><span>${escapeHtml(departmentLabel(despacho.departamento))} · ${escapeHtml(despacho.unidad || '')}</span><strong>${despacho.estado === 'atendiendo' ? 'ATENDIENDO' : 'EN CAMINO'} · ${Math.max(0, Math.ceil(Number(despacho.restante_seg) || 0))} s</strong></div>`).join('')}</div>` : ''}
           ${!remaining.length ? '<div class="attended-note"><strong>ATENDIDA EN TODAS LAS COLAS</strong>La emergencia ya no figura como activa en ningún departamento.</div>' : '<p class="provider-note">Atender una cola no cierra las demás. Cada departamento mantiene su propio estado.</p>'}
         </section>
         <section class="panel">
@@ -4123,6 +4195,48 @@ async function startSimulation() {
   }
 }
 
+async function startAutomation() {
+  const speed = clamp(Number(document.getElementById('auto-speed')?.value || state.automation.data?.minutos_por_segundo || 1), 0.05, 60);
+  try {
+    const payload = await apiRequest(endpointFor('automatizacionIniciar'), {
+      method: 'POST',
+      body: { minutos_por_segundo: speed },
+      timeout: 20000
+    });
+    state.automation = { status: 'ready', data: payload, error: null, loading: false };
+    updateMapSide();
+    toast('success', 'Auto-despacho activo', `El reloj avanza ${speed} min por segundo.`);
+  } catch (error) {
+    toast('error', 'No se pudo activar el auto-despacho', readableError(error));
+  }
+}
+
+async function stopAutomation() {
+  try {
+    const payload = await apiRequest(endpointFor('automatizacionDetener'), { method: 'POST', timeout: 20000 });
+    state.automation = { status: 'ready', data: payload, error: null, loading: false };
+    updateMapSide();
+    toast('info', 'Auto-despacho pausado', 'Las atenciones en curso se congelan hasta reanudar.');
+  } catch (error) {
+    toast('error', 'No se pudo pausar el auto-despacho', readableError(error));
+  }
+}
+
+async function automationStep() {
+  try {
+    const payload = await apiRequest(endpointFor('automatizacionPaso'), {
+      method: 'POST',
+      body: { minutos: 1 },
+      timeout: 20000
+    });
+    state.automation = { status: 'ready', data: payload, error: null, loading: false };
+    await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true })]);
+    updateMapSide();
+  } catch (error) {
+    toast('error', 'No se pudo avanzar la automatización', readableError(error));
+  }
+}
+
 async function stopSimulation() {
   try {
     const payload = await apiRequest(endpointFor('simulacionDetener'), { method: 'POST', timeout: 20000 });
@@ -4443,6 +4557,18 @@ async function handleAction(action, element) {
   if (action === 'unit-info') {
     const unit = state.units.data.find((entry) => entry.id === element.dataset.id);
     openUnitDialog(unit);
+    return;
+  }
+  if (action === 'auto-start') {
+    await startAutomation();
+    return;
+  }
+  if (action === 'auto-stop') {
+    await stopAutomation();
+    return;
+  }
+  if (action === 'auto-step') {
+    await automationStep();
     return;
   }
   if (action === 'sim-start') {

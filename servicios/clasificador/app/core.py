@@ -149,6 +149,24 @@ class ClienteCore:
     async def simulacion_estado(self) -> dict:
         return await self._solicitar("GET", "/api/simulacion/estado")
 
+    async def automatizacion_estado(self) -> dict:
+        return await self._solicitar("GET", "/api/automatizacion/estado")
+
+    async def automatizacion_iniciar(self, minutos_por_segundo: float = 1.0) -> dict:
+        return await self._solicitar(
+            "POST",
+            "/api/automatizacion/iniciar",
+            json={"minutos_por_segundo": minutos_por_segundo},
+        )
+
+    async def automatizacion_detener(self) -> dict:
+        return await self._solicitar("POST", "/api/automatizacion/detener")
+
+    async def automatizacion_paso(self, minutos: float = 1.0) -> dict:
+        return await self._solicitar(
+            "POST", "/api/automatizacion/paso", json={"minutos": minutos}
+        )
+
     async def regenerar_flota(
         self, por_departamento: int = 3, persistir: bool = True
     ) -> dict:

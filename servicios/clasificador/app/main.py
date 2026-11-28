@@ -243,6 +243,7 @@ async def salud(
             "mapa": bool(core_detalle.get("mapa", core_listo)),
             "auditoria": core_detalle.get("auditoria"),
             "simulacion": core_detalle.get("simulacion"),
+            "automatizacion": core_detalle.get("automatizacion"),
         },
         detalle=" ".join(detalles) or None,
     )
@@ -480,6 +481,40 @@ async def iniciar_simulacion(datos: dict, core: ClienteCore = Depends(obtener_co
 async def detener_simulacion(core: ClienteCore = Depends(obtener_core)):
     try:
         return await core.simulacion_detener()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/automatizacion/estado")
+async def estado_automatizacion(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.automatizacion_estado()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/automatizacion/iniciar")
+async def iniciar_automatizacion(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.automatizacion_iniciar(
+            float(datos.get("minutos_por_segundo", 1.0))
+        )
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/automatizacion/detener")
+async def detener_automatizacion(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.automatizacion_detener()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/automatizacion/paso")
+async def paso_automatizacion(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.automatizacion_paso(float(datos.get("minutos", 1.0)))
     except ErrorCore as exc:
         raise _error_core(exc) from exc
 

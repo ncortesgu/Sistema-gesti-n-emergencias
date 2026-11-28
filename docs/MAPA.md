@@ -92,6 +92,21 @@ Endpoints:
 | `GET` | `/api/simulacion/estado` | Estado, generadas, emergencias y zonas. |
 | `POST` | `/api/flota/regenerar` | 3 unidades por departamento en sus zonas. |
 | `POST` | `/api/operaciones/inicializar` | Reinicia todo y siembra flota + emergencias. |
+| `GET` | `/api/automatizacion/estado` | Despachos activos, en camino, atendiendo y resueltas. |
+| `POST` | `/api/automatizacion/iniciar` / `detener` | Reanuda o pausa el auto-despacho. |
+| `POST` | `/api/automatizacion/paso` | Avanza el reloj de atención manualmente. |
+
+### Auto-despacho
+
+El hilo de automatización recorre las emergencias pendientes por severidad:
+
+1. Saca la emergencia de la cola del departamento.
+2. Pide a `GestorRecursos` la unidad libre con menor ETA usando Dijkstra.
+3. Registra `despacho.asignado` y expone `despachos` en `/api/colas`
+   (`en_camino` / `atendiendo`, unidad y `restante_seg`).
+4. Avanza el reloj (`MINUTOS_POR_SEGUNDO`, por defecto 1 minuto por segundo real).
+5. Al terminar ruta + resolución, marca la atención, libera la unidad y registra
+   `atencion.resuelta`.
 
 La simulación inicial se controla con:
 
@@ -99,6 +114,8 @@ La simulación inicial se controla con:
 SIMULACION_INICIAL=1
 UNIDADES_POR_DEPARTAMENTO=3
 EMERGENCIAS_INICIALES=10
+AUTODESPACHO=1
+MINUTOS_POR_SEGUNDO=1
 ```
 
 ## 5. Panel

@@ -196,6 +196,9 @@ Todas las rutas se sirven en `http://localhost:8100`.
 | `POST` | `/api/simulacion/paso` | Genera `{cantidad}` emergencias al azar. |
 | `POST` | `/api/simulacion/iniciar` | Inicia generación automática cada `{intervalo_seg}`. |
 | `POST` | `/api/simulacion/detener` | Detiene la generación automática. |
+| `GET` | `/api/automatizacion/estado` | Estado del auto-despacho y atenciones activas. |
+| `POST` | `/api/automatizacion/iniciar` / `detener` | Controla el auto-despacho. |
+| `POST` | `/api/automatizacion/paso` | Avanza el reloj de atención manualmente. |
 | `POST` | `/api/flota/regenerar` | Flota aleatoria dentro de las zonas. |
 | `POST` | `/api/operaciones/inicializar` | Reinicia y siembra flota + emergencias. |
 | `POST` | `/api/operaciones/reiniciar` | Borra las colas y recarga las unidades. |
@@ -245,10 +248,27 @@ localidad y los departamentos de la zona.
 | `SIMULACION_INICIAL` | `1` | Sembrar flota y emergencias al arrancar. |
 | `UNIDADES_POR_DEPARTAMENTO` | `3` | Unidades iniciales por departamento. |
 | `EMERGENCIAS_INICIALES` | `10` | Emergencias iniciales de la simulación. |
+| `AUTODESPACHO` | `1` | Asigna unidades y resuelve atenciones automáticamente. |
+| `MINUTOS_POR_SEGUNDO` | `1` | Minutos simulados por segundo real en el auto-despacho. |
 | `WITH_LAYA` | `1` | `0` para una imagen sin Laya (solo Jev/reglas). |
 | `CLASIFICADOR_PUERTO` | `8100` | Puerto del clasificador en el host. |
 | `CLASIFICADOR_URL` | `http://127.0.0.1:8100` | URL que usa la consola C++. |
 | `PANEL_DIR` | `/app/panel` | Carpeta del panel dentro del contenedor. |
+
+## Auto-despacho y auto-resolución
+
+Con `AUTODESPACHO=1` el motor, cada segundo:
+
+1. Ordena las emergencias pendientes por severidad y antigüedad.
+2. Para cada departamento sin atender, saca la emergencia de su cola y asigna la unidad
+   libre con menor **ETA** por la red vial (Dijkstra).
+3. Avanza el reloj de la atención (`MINUTOS_POR_SEGUNDO`) y, al terminar la ruta y la
+   resolución, marca la emergencia como atendida, libera la unidad y escribe
+   `despacho.asignado` / `atencion.resuelta` en la auditoría.
+
+El panel muestra el estado en **Mapa → Auto-despacho** y en cada fila de **Colas**
+(`EN CAMINO` / `ATENDIENDO`, unidad y segundos restantes). Se puede pausar, reanudar o
+avanzar manualmente desde `/api/automatizacion/*`.
 
 ## PostgreSQL
 

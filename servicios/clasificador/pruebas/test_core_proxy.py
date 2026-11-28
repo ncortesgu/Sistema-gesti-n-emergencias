@@ -100,6 +100,19 @@ class CoreFalso:
     async def simulacion_estado(self) -> dict:
         return {"activa": False, "generadas": 3, "zonas": 18}
 
+    async def automatizacion_estado(self) -> dict:
+        return {"activa": True, "despachos_activos": 1, "resueltas": 2}
+
+    async def automatizacion_iniciar(self, minutos_por_segundo: float = 1.0) -> dict:
+        self.llamadas.append(("automatizacion_iniciar", minutos_por_segundo))
+        return {"activa": True, "minutos_por_segundo": minutos_por_segundo}
+
+    async def automatizacion_detener(self) -> dict:
+        return {"activa": False, "resueltas": 2}
+
+    async def automatizacion_paso(self, minutos: float = 1.0) -> dict:
+        return {"activa": True, "resueltas": 3}
+
     async def regenerar_flota(
         self, por_departamento: int = 3, persistir: bool = True
     ) -> dict:
@@ -270,6 +283,18 @@ def test_proxy_simulacion(cliente, core_falso):
 
     assert cliente.post("/api/simulacion/detener").status_code == 200
     assert cliente.get("/api/simulacion/estado").json()["zonas"] == 18
+
+
+def test_proxy_automatizacion(cliente, core_falso):
+    estado = cliente.get("/api/automatizacion/estado")
+    assert estado.status_code == 200
+    assert estado.json()["activa"] is True
+
+    iniciar = cliente.post("/api/automatizacion/iniciar", json={"minutos_por_segundo": 2.5})
+    assert iniciar.status_code == 200
+    assert ("automatizacion_iniciar", 2.5) in core_falso.llamadas
+    assert cliente.post("/api/automatizacion/paso", json={"minutos": 5}).status_code == 200
+    assert cliente.post("/api/automatizacion/detener").status_code == 200
 
 
 def test_proxy_flota(cliente, core_falso):

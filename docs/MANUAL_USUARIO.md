@@ -138,6 +138,9 @@ Barra lateral (6 secciones + configuración):
 - Filtros de severidad y departamento: solo cambian la vista, no las colas reales.
 - Panel **Simulación**: iniciar/detener, generar un lote, regenerar la flota y reiniciar la
   operación completa.
+- Panel **Auto-despacho**: el motor asigna la unidad con menor ETA y resuelve la atención al
+  terminar la ruta. Muestra en curso, en camino, atendiendo y resueltas; permite pausar,
+  reanudar y avanzar el reloj manualmente.
 - Panel **Zonas**: cuántas emergencias hay en cada localidad y qué departamentos operan.
 - Al hacer clic en una unidad se abre su ficha (ID, departamento, estado, zona y lat/lng).
 

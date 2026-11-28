@@ -33,12 +33,29 @@ struct UnidadVista {
     bool asignada;
 };
 
+/** Vista pública de una atención en curso (para el panel y la auditoría). */
+struct AtencionVista {
+    std::string idUsuario;
+    std::string idUnidad;
+    std::string departamento;
+    double tiempoLlegadaRestante = 0.0;
+    double tiempoAtencionRestante = 0.0;
+    EstadoAtencion estado = EstadoAtencion::EnCamino;
+};
+
+struct AtencionCompletada {
+    std::string idUsuario;
+    std::string idUnidad;
+    std::string departamento;
+};
+
 class GestorRecursos {
     private:
         // Mapa que asocia un departamento las unidades asociadas a este.
         struct AtencionActiva {
             std::string idUsuario;
             std::string idUnidad;
+            std::string departamento;
 
             double tiempoLlegadaRestante;
             double tiempoAtencionRestante;
@@ -107,6 +124,23 @@ class GestorRecursos {
         
         //Unidad obtenerUnidad(std::string nombreDepartamento, Unidad unidad);
         void avanzarTiempo(double minutos); // Método para simular la atención de un usuario, actualizando el estado de la unidad y el tiempo de resolución
+
+        // Avanza el reloj y devuelve las atenciones que terminaron en este intervalo.
+        // El llamador (ServicioOperaciones) las usa para marcar la emergencia como
+        // atendida y escribir el evento de auditoría.
+        std::vector<AtencionCompletada> avanzarTiempoConEventos(double minutos);
+
+        // Copia de las atenciones activas para exponerlas en la API.
+        std::vector<AtencionVista> listarAtencionesActivas() const;
+
+        bool atencionActiva(const std::string& idUsuario,
+                            const std::string& departamento) const;
+
+        // Termina una atención concreta (manual o automática), libera la unidad y
+        // devuelve su identificador.
+        bool finalizarAtencion(const std::string& idUsuario,
+                               const std::string& departamento,
+                               std::string& idUnidad);
 
 };
 
