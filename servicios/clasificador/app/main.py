@@ -187,6 +187,7 @@ async def raiz():
             "GET /api/emergencias/{id}",
             "POST /api/emergencias/{id}/atender",
             "GET /api/unidades",
+            "GET /api/mapa",
         ],
         "panel": "/panel/" if PANEL_DIR is not None else None,
     }
@@ -393,6 +394,14 @@ async def actualizar_emergencia(
             datos.departamento,
             datos.atendida,
         )
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/mapa")
+async def obtener_mapa(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.obtener_mapa()
     except ErrorCore as exc:
         raise _error_core(exc) from exc
 

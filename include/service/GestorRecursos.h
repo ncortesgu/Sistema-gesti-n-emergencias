@@ -6,9 +6,17 @@
 #include <queue>
 #include <string>
 #include <vector>
+#include "model/Ruta.h"
 #include "model/unidad.h"
 #include "model/usuario.h"
+#include "service/GrafoVial.h"
 
+
+enum class ResultadoAsignacion {
+    Asignada,
+    SinUnidadesLibres,
+    SinRutaVial
+};
 
 enum class EstadoAtencion {
     EnCamino,
@@ -40,9 +48,16 @@ class GestorRecursos {
         std::map<std::string, std::vector<Unidad>> recursos;
         std::vector<AtencionActiva> atencionesActivas; // Vector que almacena las atenciones activas
 
+        // Red vial (no es propiedad del gestor). La necesita asignarUnidadVial; las
+        // sobrecargas antiguas de asignarUnidad no la usan.
+        const GrafoVial *mapa = nullptr;
+
     public:
         // Constructor
         GestorRecursos();
+
+        // Fija (o quita con nullptr) la red vial que usa asignarUnidadVial.
+        void setMapa(const GrafoVial *nuevoMapa);
 
         // Métodos principales
 
@@ -54,8 +69,24 @@ class GestorRecursos {
 
 
         // Métodos para asignar y liberar unidades
+        // Modo euclidiano original (consola y demo_colas): elige por línea recta y NO
+        // usa el mapa. El servidor no lo llama; usa asignarUnidadVial.
         bool asignarUnidad( Usuario& usuario);
         bool asignarUnidad(Usuario& usuario, std::string& idUnidad);
+
+        // Asignación por calles (la que usa el servidor). Exige un mapa vial: sin él
+        // lanza std::logic_error (error de configuración), nunca recurre a la
+        // distancia euclidiana. Una unidad solo es candidata si es de velocidad
+        // finita y positiva, está a <= RADIO_ENGANCHE_KM de un nodo y existe un camino
+        // (respetando el sentido de las calles) hasta la emergencia. Gana la de menor
+        // tiempo total. En `ruta` queda el trazado unidad -> emergencia (con sus km
+        // reales) y en `etaMin` los minutos de viaje.
+        //   Asignada          -> hay unidad; `idUnidad`, `ruta` y `etaMin` quedan listos.
+        //   SinUnidadesLibres -> no hay ninguna unidad libre en el departamento.
+        //   SinRutaVial       -> hay unidades libres, pero ninguna tiene ruta válida
+        //                        (o la emergencia está fuera de la red vial).
+        ResultadoAsignacion asignarUnidadVial(Usuario& usuario, std::string& idUnidad,
+                                              Ruta& ruta, double& etaMin);
         bool liberarUnidad(std::string& idUnidad);
 
         // MǸtodos para consultar el estado de las unidades

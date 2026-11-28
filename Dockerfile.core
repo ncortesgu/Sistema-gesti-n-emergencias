@@ -26,7 +26,8 @@ COPY --from=compilacion /src/build/servidor_emergencias /usr/local/bin/servidor_
 COPY config ./config
 
 ENV CPP_API_PORT=9000 \
-    UNIDADES_FILE=/app/config/unidades.json
+    UNIDADES_FILE=/app/config/unidades.json \
+    MAPA_FILE=/app/config/mapa.json
 
 EXPOSE 9000
 

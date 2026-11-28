@@ -9,10 +9,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include "model/Ruta.h"
 #include "model/emergencia.h"
 #include "service/GestorDepartamentos.h"
 #include "service/GestorRecursos.h"
 #include "service/GeneradorDatos.h"
+#include "service/GrafoVial.h"
 
 class ErrorOperacion : public std::runtime_error {
 public:
@@ -36,6 +38,8 @@ private:
         std::map<std::string, bool> atenciones;
         std::string unidad;
         bool tieneUbicacion;
+        Ruta ruta;             // ruta de la unidad asignada hacia la emergencia
+        double etaMin = -1.0;  // minutos de llegada; -1 si no hay ruta
     };
 
     mutable std::mutex mutex;
@@ -45,6 +49,11 @@ private:
     std::map<std::string, Registro> registros;
     std::string unidadesFile;
     int contador;
+
+    // Red vial cargada desde config/mapa.json (obligatoria para asignar unidades).
+    GrafoVial mapa;
+    nlohmann::json mapaJson;   // descripción del mapa tal como la ve la API
+    bool mapaCargado = false;
 
     static std::string normalizarDepartamento(const std::string &valor);
     static bool departamentoValido(const std::string &departamento);
@@ -62,6 +71,12 @@ public:
     ServicioOperaciones();
 
     void cargarUnidades(const std::string &ruta);
+    // Carga la red vial. Si el archivo no existe o es inválido, devuelve false y lo
+    // explica por consola. Sin mapa el servicio NO asigna unidades (atender responde
+    // 503): no hay respaldo por distancia euclidiana.
+    bool cargarMapa(const std::string &ruta);
+    // Descripción del mapa para el panel: {"cargado": false} si no hay mapa.
+    nlohmann::json obtenerMapa() const;
     nlohmann::json crearEmergencia(const nlohmann::json &datos);
     nlohmann::json listarEmergencias(const std::string &estado,
                                      const std::string &departamento) const;

@@ -63,11 +63,17 @@ double Unidad::calcularDistancia(const coordenadas& ubicacion) const {
 }
 
 double Unidad::calcularTiempoTotalEstimado(Usuario& usuario) const {
-    // Calcular el tiempo de atención basado en la efectividad y velocidad de la unidad
+    return calcularTiempoTotalDesdeDistancia(calcularDistancia(usuario.getUbicacion()));
+}
+
+double Unidad::calcularTiempoTotalDesdeDistancia(double distancia) const {
+    return calcularTiempoTotalDesdeLlegada(60 * distancia / velocidad); // Ajuste por velocidad
+}
+
+double Unidad::calcularTiempoTotalDesdeLlegada(double minutosLlegada) const {
+    // Calcular el tiempo de atención basado en la efectividad de la unidad
     double tiempoBase = 10.0; // Tiempo base de atención en minutos
     double tiempoEfectividad = tiempoBase / efectividad; // Ajuste por efectividad
-    double tiempoVelocidad = 60 * calcularDistancia(usuario.getUbicacion()) / velocidad; // Ajuste por velocidad
 
-    return tiempoEfectividad + tiempoVelocidad;
-    
-} 
+    return tiempoEfectividad + minutosLlegada;
+}

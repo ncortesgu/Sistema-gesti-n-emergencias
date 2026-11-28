@@ -40,6 +40,11 @@ class Unidad {
         
     // Métodos para calcular tiempo de atención y distancia
         double calcularTiempoTotalEstimado(Usuario& usuario) const; // Tiempo total de atención basado en la efectividad y velocidad de la unidad
+        // Mismo cálculo, pero con la distancia ya conocida.
+        double calcularTiempoTotalDesdeDistancia(double distancia) const;
+        // Mismo cálculo, pero con el tiempo de llegada (en minutos) ya conocido,
+        // por ejemplo el calculado por calles con límites de velocidad.
+        double calcularTiempoTotalDesdeLlegada(double minutosLlegada) const;
         double calcularDistancia(const coordenadas& ubicacion) const;
 };
 

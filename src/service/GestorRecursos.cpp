@@ -1,3 +1,6 @@
+#include <cmath>
+#include <stdexcept>
+#include <utility>
 #include "../../include/service/GestorRecursos.h"
 
 
@@ -12,6 +15,13 @@ void GestorRecursos::registrarUnidad(
     double efectividad,
     double velocidad
 ) {
+    // Una unidad sin velocidad válida no puede desplazarse: se rechaza al registrarla.
+    if (!std::isfinite(velocidad) || velocidad <= 0.0) {
+        throw std::invalid_argument(
+            "La velocidad de la unidad debe ser un número finito mayor que cero."
+        );
+    }
+
     // Crear el departamento si todavía no existe.
     auto& unidades = recursos[departamento];
 
@@ -104,6 +114,10 @@ bool GestorRecursos::asignarUnidad(Usuario& usuario) {
     return asignarUnidad(usuario, idUnidad);
 }
 
+void GestorRecursos::setMapa(const GrafoVial *nuevoMapa) {
+    mapa = nuevoMapa;
+}
+
 bool GestorRecursos::asignarUnidad(Usuario& usuario, std::string& idUnidad) {
     const std::string departamento = usuario.getDepartamento();
 
@@ -161,6 +175,89 @@ bool GestorRecursos::asignarUnidad(Usuario& usuario, std::string& idUnidad) {
     atencionesActivas.push_back(atencion);
 
     return true;
+}
+
+
+ResultadoAsignacion GestorRecursos::asignarUnidadVial(Usuario& usuario, std::string& idUnidad,
+                                                      Ruta& ruta, double& etaMin) {
+    if (mapa == nullptr || mapa->vacio() || !mapa->tieneZona()) {
+        throw std::logic_error(
+            "Configuración incompleta: no hay un mapa vial válido; no se asigna por distancia euclidiana.");
+    }
+
+    auto itDepartamento = recursos.find(usuario.getDepartamento());
+    if (itDepartamento == recursos.end()) {
+        return ResultadoAsignacion::SinUnidadesLibres;
+    }
+
+    // Nodo de la emergencia: -1 si queda a más de RADIO_ENGANCHE_KM de toda calle.
+    const int nodoEmergencia =
+        mapa->nodoMasCercano(usuario.getUbicacion(), RADIO_ENGANCHE_KM);
+
+    Unidad* mejorUnidad = nullptr;
+    double mejorTiempo = 0.0;
+    double mejorLlegada = 0.0; // minutos de viaje de la mejor candidata
+    ResultadoDijkstra mejorResultado;
+    bool hayLibres = false;
+
+    for (auto& unidad : itDepartamento->second) {
+        if (unidad.isAsignada()) {
+            continue;
+        }
+        hayLibres = true;
+
+        // Sin ruta válida no hay candidata: se descarta, nunca se estima en línea recta.
+        if (nodoEmergencia < 0) {
+            continue;
+        }
+        const double velocidad = unidad.getVelocidad();
+        if (!std::isfinite(velocidad) || velocidad <= 0.0) {
+            continue;
+        }
+        const int nodoUnidad = mapa->nodoMasCercano(unidad.getUbicacion(), RADIO_ENGANCHE_KM);
+        if (nodoUnidad < 0) {
+            continue; // la unidad está fuera de la red vial
+        }
+
+        // Dijkstra desde la unidad con el costo en minutos de ESA unidad: respeta el
+        // sentido de las calles y el límite de velocidad de cada tramo.
+        ResultadoDijkstra resultado =
+            mapa->dijkstra(nodoUnidad, GrafoVial::costoTiempoMin(velocidad));
+        if (!resultado.alcanzable(nodoEmergencia)) {
+            continue; // no hay camino (dirigido) hasta la emergencia
+        }
+        const double llegada = resultado.costo[nodoEmergencia];
+        const double tiempo = unidad.calcularTiempoTotalDesdeLlegada(llegada);
+
+        if (mejorUnidad == nullptr || tiempo < mejorTiempo) {
+            mejorUnidad = &unidad;
+            mejorTiempo = tiempo;
+            mejorLlegada = llegada;
+            mejorResultado = std::move(resultado);
+        }
+    }
+
+    if (!hayLibres) {
+        return ResultadoAsignacion::SinUnidadesLibres;
+    }
+    if (mejorUnidad == nullptr) {
+        return ResultadoAsignacion::SinRutaVial;
+    }
+
+    // Trazado unidad -> emergencia con sus km reales; los minutos vienen de Dijkstra.
+    ruta = mapa->construirRuta(mejorResultado, nodoEmergencia);
+    etaMin = mejorLlegada;
+
+    double tiempoResolucion = mejorTiempo - mejorLlegada;
+    if (tiempoResolucion < 0.0) {
+        tiempoResolucion = 0.0;
+    }
+
+    mejorUnidad->setAsignada(true);
+    idUnidad = mejorUnidad->getId();
+    atencionesActivas.push_back(AtencionActiva{usuario.getId(), mejorUnidad->getId(), mejorLlegada,
+                                               tiempoResolucion, EstadoAtencion::EnCamino});
+    return ResultadoAsignacion::Asignada;
 }
 
 

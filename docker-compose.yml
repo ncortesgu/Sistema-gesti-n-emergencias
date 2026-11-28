@@ -51,6 +51,7 @@ services:
     environment:
       CPP_API_PORT: "9000"
       UNIDADES_FILE: /app/config/unidades.json
+      MAPA_FILE: /app/config/mapa.json
     volumes:
       - ./config:/app/config
     expose:

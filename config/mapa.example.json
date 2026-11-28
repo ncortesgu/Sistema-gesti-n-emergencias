@@ -1,0 +1,198 @@
+{
+  "nombre": "Cuadrícula de simulación (no es un mapa real)",
+  "simulacion": true,
+  "nodos": [
+    {
+      "nombre": "N0",
+      "lat": 4.638,
+      "lng": -74.083
+    },
+    {
+      "nombre": "N1",
+      "lat": 4.638,
+      "lng": -74.081
+    },
+    {
+      "nombre": "N2",
+      "lat": 4.638,
+      "lng": -74.079
+    },
+    {
+      "nombre": "N3",
+      "lat": 4.638,
+      "lng": -74.077
+    },
+    {
+      "nombre": "N4",
+      "lat": 4.636,
+      "lng": -74.083
+    },
+    {
+      "nombre": "N5",
+      "lat": 4.636,
+      "lng": -74.081
+    },
+    {
+      "nombre": "N6",
+      "lat": 4.636,
+      "lng": -74.079
+    },
+    {
+      "nombre": "N7",
+      "lat": 4.636,
+      "lng": -74.077
+    },
+    {
+      "nombre": "N8",
+      "lat": 4.634,
+      "lng": -74.083
+    },
+    {
+      "nombre": "N9",
+      "lat": 4.634,
+      "lng": -74.081
+    },
+    {
+      "nombre": "N10",
+      "lat": 4.634,
+      "lng": -74.079
+    },
+    {
+      "nombre": "N11",
+      "lat": 4.634,
+      "lng": -74.077
+    },
+    {
+      "nombre": "N12",
+      "lat": 4.632,
+      "lng": -74.083
+    },
+    {
+      "nombre": "N13",
+      "lat": 4.632,
+      "lng": -74.081
+    },
+    {
+      "nombre": "N14",
+      "lat": 4.632,
+      "lng": -74.079
+    },
+    {
+      "nombre": "N15",
+      "lat": 4.632,
+      "lng": -74.077
+    }
+  ],
+  "aristas": [
+    {
+      "a": 0,
+      "b": 1
+    },
+    {
+      "a": 0,
+      "b": 4
+    },
+    {
+      "a": 1,
+      "b": 2
+    },
+    {
+      "a": 1,
+      "b": 5
+    },
+    {
+      "a": 2,
+      "b": 3
+    },
+    {
+      "a": 2,
+      "b": 6
+    },
+    {
+      "a": 3,
+      "b": 7,
+      "doble_sentido": false
+    },
+    {
+      "a": 4,
+      "b": 5,
+      "vel_max_kmh": 20
+    },
+    {
+      "a": 4,
+      "b": 8
+    },
+    {
+      "a": 5,
+      "b": 6,
+      "vel_max_kmh": 20
+    },
+    {
+      "a": 6,
+      "b": 7,
+      "vel_max_kmh": 20
+    },
+    {
+      "a": 6,
+      "b": 10
+    },
+    {
+      "a": 7,
+      "b": 11,
+      "doble_sentido": false
+    },
+    {
+      "a": 8,
+      "b": 9,
+      "doble_sentido": false
+    },
+    {
+      "a": 8,
+      "b": 12
+    },
+    {
+      "a": 9,
+      "b": 10,
+      "doble_sentido": false
+    },
+    {
+      "a": 9,
+      "b": 13
+    },
+    {
+      "a": 10,
+      "b": 11,
+      "doble_sentido": false
+    },
+    {
+      "a": 10,
+      "b": 14
+    },
+    {
+      "a": 11,
+      "b": 15,
+      "doble_sentido": false
+    },
+    {
+      "a": 12,
+      "b": 13
+    },
+    {
+      "a": 13,
+      "b": 14
+    },
+    {
+      "a": 14,
+      "b": 15
+    }
+  ],
+  "instalaciones": [
+    {
+      "nombre": "Base de simulación",
+      "tipo": "base",
+      "lat": 4.638,
+      "lng": -74.083,
+      "ficticia": true
+    }
+  ]
+}

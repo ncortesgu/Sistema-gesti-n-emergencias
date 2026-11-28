@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 
@@ -19,6 +20,219 @@ const std::vector<std::string> DEPARTAMENTOS = {
 bool esNumero(const json &valor) {
     return valor.is_number_integer() || valor.is_number_unsigned() ||
            valor.is_number_float();
+}
+
+// ---- Lectura del mapa (config/mapa.json) ----
+
+double numeroObligatorio(const json &objeto, const char *clave,
+                         const std::string &contexto) {
+    if (!objeto.is_object() || !objeto.contains(clave) || !esNumero(objeto[clave])) {
+        throw std::invalid_argument(contexto + ": falta el número '" + clave + "'.");
+    }
+    return objeto[clave].get<double>();
+}
+
+PuntoRuta leerPunto(const json &valor, const std::string &contexto) {
+    if (!valor.is_array() || valor.size() != 2 || !esNumero(valor[0]) ||
+        !esNumero(valor[1])) {
+        throw std::invalid_argument(contexto + ": cada punto debe ser [lat, lng].");
+    }
+    return PuntoRuta{valor[0].get<double>(), valor[1].get<double>()};
+}
+
+// Pasa una fracción (0 a 1) de la zona a la cuadrícula entera 0-1000 del motor.
+int aCuadricula(double fraccion) {
+    const long redondeado = std::lround(fraccion * 1000.0);
+    return static_cast<int>(std::max(0L, std::min(1000L, redondeado)));
+}
+
+// Construye el grafo a partir del JSON del mapa y devuelve la descripción
+// normalizada que se expone en GET /api/mapa. Lanza std::invalid_argument si hay
+// datos inválidos.
+//
+// Formato: {"nodos": [{"lat", "lng", "nombre"?}],
+//           "aristas": [{"a", "b", "km"?, "geometria"?: [[lat, lng], ...],
+//                        "doble_sentido"? (true), "vel_max_kmh"? (0 = sin límite)}],
+//           "bbox"?: {"norte", "sur", "oeste", "este"},
+//           "instalaciones"?: [{"nombre", "tipo", "lat", "lng", ...}]}
+// `a` y `b` son posiciones en la lista de nodos. La cuadrícula 0-1000 se calcula
+// así: x = (lng - oeste) / (este - oeste) * 1000, y = (norte - lat) / (norte - sur) * 1000.
+json construirMapa(const json &datos, GrafoVial &grafo) {
+    if (!datos.is_object() || !datos.contains("nodos") || !datos["nodos"].is_array() ||
+        datos["nodos"].empty()) {
+        throw std::invalid_argument("El mapa necesita una lista 'nodos' con al menos un nodo.");
+    }
+
+    // 1) Nodos: se leen todos primero para poder calcular la zona.
+    const json &listaNodos = datos["nodos"];
+    std::vector<std::string> nombres;
+    std::vector<double> latitudes;
+    std::vector<double> longitudes;
+    double minLat = 90.0, maxLat = -90.0, minLng = 180.0, maxLng = -180.0;
+    for (std::size_t i = 0; i < listaNodos.size(); ++i) {
+        const std::string contexto = "nodo " + std::to_string(i);
+        const json &item = listaNodos[i];
+        const double lat = numeroObligatorio(item, "lat", contexto);
+        const double lng = numeroObligatorio(item, "lng", contexto);
+        if (lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
+            throw std::invalid_argument(contexto + ": coordenadas fuera de rango.");
+        }
+        latitudes.push_back(lat);
+        longitudes.push_back(lng);
+        nombres.push_back(item.contains("nombre") && item["nombre"].is_string()
+                              ? item["nombre"].get<std::string>()
+                              : "N" + std::to_string(i));
+        minLat = std::min(minLat, lat);
+        maxLat = std::max(maxLat, lat);
+        minLng = std::min(minLng, lng);
+        maxLng = std::max(maxLng, lng);
+    }
+
+    // 2) Zona: la del archivo si es válida; si no, la que abarcan los nodos más un margen.
+    double norte = 0.0, sur = 0.0, oeste = 0.0, este = 0.0;
+    bool zonaValida = false;
+    if (datos.contains("bbox") && datos["bbox"].is_object()) {
+        const json &b = datos["bbox"];
+        if (b.contains("norte") && b.contains("sur") && b.contains("oeste") &&
+            b.contains("este") && esNumero(b["norte"]) && esNumero(b["sur"]) &&
+            esNumero(b["oeste"]) && esNumero(b["este"])) {
+            norte = b["norte"].get<double>();
+            sur = b["sur"].get<double>();
+            oeste = b["oeste"].get<double>();
+            este = b["este"].get<double>();
+            zonaValida = norte > sur && este > oeste;
+        }
+    }
+    if (!zonaValida) {
+        const double margenLat = std::max((maxLat - minLat) * 0.05, 0.0005);
+        const double margenLng = std::max((maxLng - minLng) * 0.05, 0.0005);
+        sur = minLat - margenLat;
+        norte = maxLat + margenLat;
+        oeste = minLng - margenLng;
+        este = maxLng + margenLng;
+    }
+
+    // 3) Grafo: nodos con su posición en la cuadrícula 0-1000 y escala en km.
+    for (std::size_t i = 0; i < nombres.size(); ++i) {
+        const int x = aCuadricula((longitudes[i] - oeste) / (este - oeste));
+        const int y = aCuadricula((norte - latitudes[i]) / (norte - sur));
+        grafo.agregarNodo(nombres[i], latitudes[i], longitudes[i], x, y);
+    }
+    grafo.definirZona(norte, sur, oeste, este); // para medir distancias con Haversine
+    const double latMedia = (norte + sur) / 2.0;
+    const double lngMedia = (este + oeste) / 2.0;
+    grafo.definirEscalaCuadricula(
+        GrafoVial::distanciaHaversineKm(latMedia, oeste, latMedia, este) / 1000.0,
+        GrafoVial::distanciaHaversineKm(sur, lngMedia, norte, lngMedia) / 1000.0);
+
+    // 4) Calles.
+    if (datos.contains("aristas")) {
+        if (!datos["aristas"].is_array()) {
+            throw std::invalid_argument("'aristas' debe ser una lista.");
+        }
+        const json &listaAristas = datos["aristas"];
+        for (std::size_t i = 0; i < listaAristas.size(); ++i) {
+            const std::string contexto = "arista " + std::to_string(i);
+            const json &item = listaAristas[i];
+            if (!item.is_object() || !item.contains("a") || !item.contains("b") ||
+                !item["a"].is_number_integer() || !item["b"].is_number_integer()) {
+                throw std::invalid_argument(
+                    contexto + ": 'a' y 'b' deben ser enteros (posición del nodo en la lista).");
+            }
+            double km = -1.0;
+            if (item.contains("km")) {
+                if (!esNumero(item["km"])) {
+                    throw std::invalid_argument(contexto + ": 'km' debe ser un número.");
+                }
+                km = item["km"].get<double>();
+            }
+            std::vector<PuntoRuta> geometria;
+            if (item.contains("geometria")) {
+                if (!item["geometria"].is_array()) {
+                    throw std::invalid_argument(contexto + ": 'geometria' debe ser una lista.");
+                }
+                for (const json &punto : item["geometria"]) {
+                    geometria.push_back(leerPunto(punto, contexto));
+                }
+            }
+            OpcionesCalle opciones;
+            opciones.km = km;
+            opciones.geometria = geometria;
+            if (item.contains("doble_sentido")) {
+                if (!item["doble_sentido"].is_boolean()) {
+                    throw std::invalid_argument(contexto + ": 'doble_sentido' debe ser true o false.");
+                }
+                opciones.dobleSentido = item["doble_sentido"].get<bool>();
+            }
+            if (item.contains("vel_max_kmh")) {
+                if (!esNumero(item["vel_max_kmh"])) {
+                    throw std::invalid_argument(contexto + ": 'vel_max_kmh' debe ser un número.");
+                }
+                opciones.velMaxKmH = item["vel_max_kmh"].get<double>();
+            }
+            try {
+                grafo.agregarArista(item["a"].get<int>(), item["b"].get<int>(), opciones);
+            } catch (const std::out_of_range &) {
+                throw std::invalid_argument(contexto + ": nodo inexistente.");
+            } catch (const std::invalid_argument &error) {
+                throw std::invalid_argument(contexto + ": " + error.what());
+            }
+        }
+    }
+
+    // 5) Instalaciones (hospitales, estaciones, bases): solo se validan y se exponen.
+    json instalaciones = json::array();
+    if (datos.contains("instalaciones")) {
+        if (!datos["instalaciones"].is_array()) {
+            throw std::invalid_argument("'instalaciones' debe ser una lista.");
+        }
+        const json &lista = datos["instalaciones"];
+        for (std::size_t i = 0; i < lista.size(); ++i) {
+            const std::string contexto = "instalación " + std::to_string(i);
+            const json &item = lista[i];
+            if (!item.is_object() || !item.contains("nombre") || !item["nombre"].is_string() ||
+                !item.contains("tipo") || !item["tipo"].is_string()) {
+                throw std::invalid_argument(contexto + ": necesita 'nombre' y 'tipo' de texto.");
+            }
+            instalaciones.push_back({
+                {"id", item.value("id", std::string("INST-") + std::to_string(i))},
+                {"nombre", item["nombre"]},
+                {"tipo", item["tipo"]},
+                {"lat", numeroObligatorio(item, "lat", contexto)},
+                {"lng", numeroObligatorio(item, "lng", contexto)},
+                {"ficticia", item.value("ficticia", false)},
+                {"verificada", item.value("verificada", false)},
+            });
+        }
+    }
+
+    // 6) Descripción normalizada (lo que ve la API es lo que usa el algoritmo).
+    json nodosJson = json::array();
+    json aristasJson = json::array();
+    for (int id = 0; id < grafo.cantidadNodos(); ++id) {
+        const NodoVial &nodo = grafo.obtenerNodo(id);
+        nodosJson.push_back({{"id", nodo.id}, {"nombre", nodo.nombre}, {"lat", nodo.lat},
+                             {"lng", nodo.lng}, {"x", nodo.x}, {"y", nodo.y}});
+    }
+    for (const CalleVial &calle : grafo.todasLasCalles()) { // una entrada por calle
+        json geometria = json::array();
+        for (const PuntoRuta &punto : calle.geometria) {
+            geometria.push_back({punto.lat, punto.lng});
+        }
+        aristasJson.push_back({{"a", calle.a}, {"b", calle.b}, {"km", calle.km},
+                               {"geometria", geometria}, {"doble_sentido", calle.dobleSentido},
+                               {"vel_max_kmh", calle.velMaxKmH}});
+    }
+
+    return {
+        {"cargado", true},
+        {"nombre", datos.value("nombre", std::string("Mapa"))},
+        {"simulacion", datos.value("simulacion", false)},
+        {"bbox", {{"norte", norte}, {"sur", sur}, {"oeste", oeste}, {"este", este}}},
+        {"nodos", nodosJson},
+        {"aristas", aristasJson},
+        {"instalaciones", instalaciones},
+    };
 }
 
 } // namespace
@@ -130,6 +344,21 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
     }
     item["atenciones"] = atenciones;
     item["unidad"] = registro.unidad.empty() ? json(nullptr) : json(registro.unidad);
+    if (registro.ruta.valida()) {
+        json puntos = json::array();
+        for (const PuntoRuta &punto : registro.ruta.puntos) {
+            puntos.push_back({punto.lat, punto.lng});
+        }
+        item["ruta"] = {
+            {"distancia_km", registro.ruta.distanciaKm},
+            {"puntos", puntos},
+            {"nodos", registro.ruta.nodos},
+        };
+        item["eta_min"] = registro.etaMin;
+    } else {
+        item["ruta"] = nullptr;
+        item["eta_min"] = nullptr;
+    }
     item["estado"] = todasAtendidas ? "atendida" : "pendiente";
     item["proveedor"] = emergencia.getProveedor();
     item["modelo"] = emergencia.getModelo();
@@ -187,6 +416,49 @@ void ServicioOperaciones::cargarUnidadesSinBloqueo(const std::string &ruta) {
 void ServicioOperaciones::cargarUnidades(const std::string &ruta) {
     std::lock_guard<std::mutex> bloqueo(mutex);
     cargarUnidadesSinBloqueo(ruta);
+}
+
+bool ServicioOperaciones::cargarMapa(const std::string &ruta) {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    if (ruta.empty()) {
+        return false;
+    }
+    std::ifstream archivo(ruta);
+    if (!archivo) {
+        std::cerr << "No se encontró el archivo de mapa: " << ruta << "\n";
+        return false;
+    }
+
+    json datos;
+    try {
+        archivo >> datos;
+    } catch (const std::exception &excepcion) {
+        std::cerr << "JSON de mapa inválido: " << excepcion.what() << "\n";
+        return false;
+    }
+
+    try {
+        GrafoVial nuevo;
+        json descripcion = construirMapa(datos, nuevo);
+        mapa = std::move(nuevo);
+        mapaJson = std::move(descripcion);
+        mapaCargado = true;
+        recursos.setMapa(&mapa);
+        std::cout << "Mapa cargado: " << mapa.cantidadNodos() << " nodos, "
+                  << mapa.cantidadAristas() << " calles (" << ruta << ").\n";
+        return true;
+    } catch (const std::exception &excepcion) {
+        std::cerr << "Mapa inválido (" << ruta << "): " << excepcion.what() << "\n";
+        return false;
+    }
+}
+
+json ServicioOperaciones::obtenerMapa() const {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    if (!mapaCargado) {
+        return {{"cargado", false}};
+    }
+    return mapaJson;
 }
 
 void ServicioOperaciones::guardarUnidadesSinBloqueo() const {
@@ -411,23 +683,64 @@ json ServicioOperaciones::atender(const std::string &id,
         if (registro.atenciones[normalizado]) {
             return aJson(registro);
         }
+        // Sin mapa vial no se asigna unidad (ni por distancia euclidiana): es un error
+        // de configuración y se informa antes de tocar la cola.
+        if (!mapaCargado) {
+            throw ErrorOperacion(
+                503, "Error de configuración: no hay un mapa vial cargado; no se puede asignar unidad.");
+        }
         Usuario usuario;
         if (!gestor.atenderPorId(normalizado, id, usuario)) {
             throw ErrorOperacion(409, "La emergencia ya no está en esa cola.");
         }
-        registro.atenciones[normalizado] = true;
         if (registro.unidad.empty()) {
             std::string idUnidad;
-            if (recursos.asignarUnidad(usuario, idUnidad)) {
-                registro.unidad = idUnidad;
+            Ruta rutaUnidad;
+            double etaMin = -1.0;
+            ResultadoAsignacion resultado = ResultadoAsignacion::SinRutaVial;
+
+            // Deshace la atención: la emergencia vuelve a su cola, pendiente.
+            auto devolverACola = [&]() {
+                Usuario pendiente(registro.emergencia.getUbicacion(),
+                                  registro.emergencia.getTelefonoReportante(),
+                                  registro.emergencia.getSeveridad(), normalizado);
+                pendiente.setId(id);
+                gestor.registrarUsuario(pendiente);
+            };
+
+            try {
+                // Una emergencia sin ubicación no tiene nodo vial: no hay ruta posible.
+                if (registro.tieneUbicacion) {
+                    resultado = recursos.asignarUnidadVial(usuario, idUnidad, rutaUnidad, etaMin);
+                }
+            } catch (...) {
+                devolverACola(); // un error inesperado no debe perder la emergencia
+                throw;
             }
+            if (resultado == ResultadoAsignacion::SinRutaVial) {
+                // Ninguna unidad tiene ruta válida: la emergencia sigue pendiente.
+                devolverACola();
+                throw ErrorOperacion(
+                    409, registro.tieneUbicacion
+                             ? "Ninguna unidad libre tiene una ruta vial válida hasta la emergencia; sigue pendiente."
+                             : "La emergencia no tiene ubicación: no se puede calcular una ruta vial; sigue pendiente.");
+            }
+            if (resultado == ResultadoAsignacion::Asignada) {
+                registro.unidad = idUnidad;
+                registro.ruta = rutaUnidad;
+                registro.etaMin = etaMin;
+            }
+            // SinUnidadesLibres: comportamiento de siempre (atención registrada, sin unidad).
         }
+        registro.atenciones[normalizado] = true;
     } else {
         registro.atenciones[normalizado] = false;
         if (!registro.unidad.empty()) {
             std::string idUnidad = registro.unidad;
             recursos.liberarUnidad(idUnidad);
             registro.unidad.clear();
+            registro.ruta = Ruta();
+            registro.etaMin = -1.0;
         }
         Usuario usuario(registro.emergencia.getUbicacion(),
                         registro.emergencia.getTelefonoReportante(),
@@ -453,6 +766,9 @@ json ServicioOperaciones::registrarUnidad(const std::string &departamento,
     }
     if (x < 0 || x > 1000 || y < 0 || y > 1000) {
         throw ErrorOperacion(422, "Las coordenadas deben estar entre 0 y 1000.");
+    }
+    if (!std::isfinite(velocidad) || velocidad <= 0.0) {
+        throw ErrorOperacion(422, "La velocidad debe ser un número finito mayor que cero.");
     }
     try {
         recursos.registrarUnidad(normalizado, id, efectividad, velocidad,
@@ -507,6 +823,8 @@ bool ServicioOperaciones::liberarUnidad(const std::string &id) {
     for (auto &par : registros) {
         if (par.second.unidad == id) {
             par.second.unidad.clear();
+            par.second.ruta = Ruta();
+            par.second.etaMin = -1.0;
         }
     }
     return true;
@@ -518,5 +836,8 @@ void ServicioOperaciones::reiniciar() {
     contador = 1000;
     gestor = GestorDepartamentos();
     recursos = GestorRecursos();
+    if (mapaCargado) {
+        recursos.setMapa(&mapa); // el gestor nuevo no conoce el mapa
+    }
     cargarUnidadesSinBloqueo(unidadesFile);
 }

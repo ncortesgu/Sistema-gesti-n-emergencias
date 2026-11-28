@@ -104,6 +104,9 @@ class ClienteCore:
             json={"departamento": departamento, "atendida": atendida},
         )
 
+    async def obtener_mapa(self) -> dict:
+        return await self._solicitar("GET", "/api/mapa")
+
     async def listar_unidades(self) -> list[dict]:
         datos = await self._solicitar("GET", "/api/unidades")
         return datos.get("unidades", []) if isinstance(datos, dict) else []

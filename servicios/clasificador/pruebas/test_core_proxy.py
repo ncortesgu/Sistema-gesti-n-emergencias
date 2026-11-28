@@ -64,6 +64,9 @@ class CoreFalso:
         item["atenciones"] = {"bomberos": True, "ambulancia": False}
         return item
 
+    async def obtener_mapa(self) -> dict:
+        return {"cargado": True, "simulacion": True, "nodos": [], "aristas": []}
+
     async def listar_unidades(self) -> list[dict]:
         return [
             {
@@ -147,6 +150,12 @@ def test_proxy_unidades(cliente):
     respuesta = cliente.get("/api/unidades")
     assert respuesta.status_code == 200
     assert respuesta.json()["unidades"][0]["id"] == "AMB-001"
+
+
+def test_proxy_mapa(cliente):
+    respuesta = cliente.get("/api/mapa")
+    assert respuesta.status_code == 200
+    assert respuesta.json()["cargado"] is True
 
 
 def test_proxy_propaga_errores_del_core(cliente):

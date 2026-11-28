@@ -39,6 +39,17 @@ int main() {
         variableEntorno("UNIDADES_FILE", "config/unidades.json");
     servicio.cargarUnidades(archivoUnidades);
 
+    // El mapa vial es obligatorio: sin él no se pueden asignar unidades y no hay
+    // respaldo por distancia euclidiana. Es un error de configuración: se avisa y
+    // el servidor no arranca (cargarMapa explica el motivo por stderr).
+    const std::string archivoMapa = variableEntorno("MAPA_FILE", "config/mapa.json");
+    if (!servicio.cargarMapa(archivoMapa)) {
+        std::cerr << "ERROR DE CONFIGURACION: no se pudo cargar el mapa vial (" << archivoMapa
+                  << "). Revisa MAPA_FILE y el contenido del archivo." << std::endl;
+        return 1;
+    }
+    std::cout << "Mapa vial cargado desde " << archivoMapa << std::endl;
+
     int puerto = 9000;
     try {
         puerto = std::stoi(variableEntorno("CPP_API_PORT", "9000"));
@@ -59,6 +70,14 @@ int main() {
 
     servidor.Get("/api/salud", [](const httplib::Request &, httplib::Response &res) {
         responder(res, 200, {{"estado", "ok"}, {"servicio", "core-cpp"}});
+    });
+
+    servidor.Get("/api/mapa", [&servicio](const httplib::Request &, httplib::Response &res) {
+        try {
+            responder(res, 200, servicio.obtenerMapa());
+        } catch (const std::exception &excepcion) {
+            responder(res, 500, {{"detail", excepcion.what()}});
+        }
     });
 
     servidor.Get("/api/colas", [&servicio](const httplib::Request &, httplib::Response &res) {

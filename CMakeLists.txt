@@ -37,6 +37,7 @@ add_library(emergencias_core STATIC
     src/model/emergencia.cpp
     src/service/GestorDepartamentos.cpp
     src/service/GestorRecursos.cpp
+    src/service/GrafoVial.cpp
     src/service/ClienteClasificador.cpp
     src/service/GeneradorDatos.cpp
     src/service/ProcesadorEmergencias.cpp
@@ -83,3 +84,19 @@ if(MSVC)
     target_compile_options(demo_colas PRIVATE /utf-8)
     target_compile_options(sistema_emergencias PRIVATE /utf-8)
 endif()
+
+# Demo por consola del grafo vial (Dijkstra), aislado del servidor y del panel.
+add_executable(demo_grafo src/ui/main_grafo.cpp)
+target_link_libraries(demo_grafo PRIVATE emergencias_core)
+if(MSVC)
+    target_compile_options(demo_grafo PRIVATE /utf-8)
+endif()
+
+# Pruebas automáticas del grafo vial y de la asignación por calles (código 0 = todo bien).
+add_executable(pruebas_grafo src/ui/pruebas_grafo.cpp)
+target_link_libraries(pruebas_grafo PRIVATE emergencias_core)
+if(MSVC)
+    target_compile_options(pruebas_grafo PRIVATE /utf-8)
+endif()
+enable_testing()
+add_test(NAME pruebas_grafo COMMAND pruebas_grafo)
