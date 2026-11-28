@@ -134,7 +134,7 @@ whisper.cpp (whisper-server) <- audio
 | `servicios/clasificador/app/` | API FastAPI, proveedores (Laya, Jev, reglas), guardarraíles y proxy al motor C++. |
 | `Panel-de-Emergencias-Pixel/` | Panel web (HTML, CSS, JS y Leaflet) servido por FastAPI. |
 | `scripts/generar_mapa_bogota.py` | Genera `config/mapa.json` y el GeoJSON desde datos abiertos. |
-| `servicios/clasificador/pruebas/` | 53 pruebas automáticas sin descargar modelos ni llamar a OpenRouter. |
+| `servicios/clasificador/pruebas/` | 54 pruebas automáticas sin descargar modelos ni llamar a OpenRouter. |
 
 ## Requisitos
 
@@ -277,9 +277,14 @@ docker compose up -d postgres core
 docker compose exec postgres psql -U sge -d sge -c "SELECT * FROM auditoria.vista_eventos LIMIT 5;"
 ```
 
-El esquema se crea la primera vez con los scripts de `db/init/`. La auditoría es
-**append-only**, con triggers y hash SHA-256 encadenado. Detalle completo en
+El esquema se crea la primera vez con los scripts de `db/init/`. Está normalizado hasta
+**3FN**: no hay JSON ni listas en las tablas; las rutas y atenciones viven en tablas
+propias y la auditoría guarda un renglón atómico por campo. La auditoría es **append-only**,
+con triggers y hash SHA-256 encadenado. Detalle completo en
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).
+
+> Si vienes de la versión anterior con JSONB, borra el volumen y vuelve a crear la base:
+> `docker compose down -v` y `docker compose up -d postgres core`.
 
 > En Windows, CMake desactiva libpq por defecto (`SGE_CON_POSTGRES=OFF`) porque la
 > libpq de Strawberry exporta símbolos `pthread` que chocan con el runtime de
@@ -294,7 +299,7 @@ python -m pytest
 python -m ruff check app pruebas
 ```
 
-Resultado esperado: `53 passed` y `All checks passed!`. Las pruebas no descargan Laya ni
+Resultado esperado: `54 passed` y `All checks passed!`. Las pruebas no descargan Laya ni
 llaman a OpenRouter: usan reglas, proveedores simulados y un Whisper falso. En C++:
 
 ```powershell

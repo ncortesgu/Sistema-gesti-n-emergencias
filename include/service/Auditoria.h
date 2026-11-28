@@ -34,10 +34,15 @@ public:
 
     void registrar(const std::string &actor, const std::string &tipo,
                    const std::string &entidad, const std::string &entidadId,
-                   const nlohmann::json &datos, int severidad = 0);
+                   const nlohmann::json &datos, int severidad = 0,
+                   const std::string &descripcion = "");
 
     bool guardarEmergencia(const nlohmann::json &item);
     bool guardarUnidad(const nlohmann::json &item);
+    bool guardarAtencion(const nlohmann::json &item);
+    bool eliminarAtencion(const std::string &emergenciaId,
+                          const std::string &departamento, bool cancelada = true);
+    bool marcarAtencionesInterrumpidas();
     bool guardarEncuesta(const nlohmann::json &item);
     bool eliminarEncuesta(const std::string &id);
     bool limpiarEstado();

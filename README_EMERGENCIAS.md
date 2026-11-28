@@ -327,7 +327,7 @@ python -m venv .venv
 ```
 
 Las pruebas no descargan modelos ni llaman a OpenRouter: usan reglas, respuestas simuladas y
-un cliente Whisper falso. El resultado esperado es `53 passed`.
+un cliente Whisper falso. El resultado esperado es `54 passed`.
 
 ## Estructura nueva
 

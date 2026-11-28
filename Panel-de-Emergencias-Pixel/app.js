@@ -3719,8 +3719,8 @@ function renderAuditView() {
     ? audit.data.map((event) => `<tr>
         <td class="mono">${event.id}</td>
         <td>${escapeHtml(event.ocurrido_en || '')}</td>
-        <td><span class="badge badge-muted">${escapeHtml(event.actor || 'core')}</span></td>
-        <td>${escapeHtml(auditTypeLabel(event.tipo))}</td>
+        <td><span class="badge badge-muted">${escapeHtml(event.actor || 'sistema')}</span></td>
+        <td>${escapeHtml(event.descripcion || auditTypeLabel(event.tipo))}<br><span class="mono muted">${escapeHtml(auditTypeLabel(event.tipo))}</span></td>
         <td>${escapeHtml(event.entidad || '')}${event.entidad_id ? ` ? ${escapeHtml(event.entidad_id)}` : ''}</td>
         <td>${/atendida|detenida|error|eliminada/.test(event.tipo || '') ? '<span class="badge badge-danger">cambio</span>' : '<span class="badge badge-success">evento</span>'}</td>
         <td><button type="button" class="btn btn-small btn-ghost" data-action="audit-open" data-id="${event.id}">${icon('external')}Ver</button></td>
@@ -3807,14 +3807,22 @@ async function routeAudit(token) {
 
 function openAuditDialog(event) {
   if (!event) return;
+  const cambios = isObject(event.cambios) ? event.cambios : {};
+  const filasCambio = Object.entries(cambios).map(([campo, valores]) => {
+    const antes = isObject(valores) ? valores.antes : null;
+    const despues = isObject(valores) ? valores.despues : null;
+    return `<tr><td>${escapeHtml(campo)}</td><td>${escapeHtml(antes ?? '—')}</td><td>${escapeHtml(despues ?? '—')}</td></tr>`;
+  }).join('');
+  const datos = isObject(event.datos) ? event.datos : {};
+  const filasDato = Object.entries(datos).map(([campo, valor]) => `<tr><td>${escapeHtml(campo)}</td><td colspan="2">${escapeHtml(typeof valor === 'object' ? JSON.stringify(valor) : valor)}</td></tr>`).join('');
   openDialog({
-    title: `Evento #${event.id} · ${auditTypeLabel(event.tipo)}`,
+    title: `Evento #${event.id} · ${event.descripcion || auditTypeLabel(event.tipo)}`,
     body: `<div class="about-list">
       <div class="about-row"><span>Fecha</span><strong>${escapeHtml(event.ocurrido_en || '')}</strong></div>
       <div class="about-row"><span>Actor</span><strong>${escapeHtml(event.actor || '')}</strong></div>
-      <div class="about-row"><span>Entidad</span><strong>${escapeHtml(event.entidad || '')}${event.entidad_id ? ` ? ${escapeHtml(event.entidad_id)}` : ''}</strong></div>
+      <div class="about-row"><span>Entidad</span><strong>${escapeHtml(event.entidad || '')}${event.entidad_id ? ` · ${escapeHtml(event.entidad_id)}` : ''}</strong></div>
     </div>
-    <pre class="json-block">${escapeHtml(JSON.stringify(event.cambios || event.datos || {}, null, 2))}</pre>`,
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Campo</th><th>Antes</th><th>Después</th></tr></thead><tbody>${filasCambio || filasDato || '<tr><td colspan="3" class="muted">Sin detalle adicional.</td></tr>'}</tbody></table></div>`,
     confirmLabel: 'Cerrar',
     cancelLabel: null
   });

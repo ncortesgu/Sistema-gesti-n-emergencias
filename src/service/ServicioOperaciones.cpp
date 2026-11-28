@@ -38,6 +38,25 @@ bool esNumero(const json &valor) {
            valor.is_number_float();
 }
 
+json atencionAJson(const std::string &emergenciaId, const std::string &departamento,
+                   const std::string &unidadId, const std::string &estado, double etaMin,
+                   const Ruta &ruta, bool finalizada) {
+    json puntos = json::array();
+    for (const PuntoRuta &punto : ruta.puntos) {
+        puntos.push_back({punto.lat, punto.lng});
+    }
+    return {
+        {"emergencia_id", emergenciaId},
+        {"departamento", departamento},
+        {"unidad", unidadId},
+        {"estado", estado},
+        {"eta_min", etaMin >= 0.0 ? json(etaMin) : json(nullptr)},
+        {"distancia_km", ruta.distanciaKm > 0.0 ? json(ruta.distanciaKm) : json(nullptr)},
+        {"ruta", {{"puntos", puntos}}},
+        {"finalizada", finalizada},
+    };
+}
+
 std::string fechaHoraDesdeEpoch(long long segundos) {
     if (segundos <= 0) {
         return "";
@@ -737,8 +756,8 @@ json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
         agregarDepartamento(clasificacion["departamento"]);
     }
 
-    std::string texto = datos.value("texto", "");
-    const std::string transcripcion = datos.value("transcripcion", "");
+    std::string texto = leerTexto(datos, "texto", clasificacion);
+    const std::string transcripcion = leerTexto(datos, "transcripcion", clasificacion);
     if (texto.empty()) texto = transcripcion;
     if (texto.empty()) {
         throw ErrorOperacion(422, "La emergencia no tiene texto ni transcripción.");
@@ -746,7 +765,8 @@ json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
 
     const std::string informe = leerTexto(datos, "informe", clasificacion);
     const std::string justificacion = leerTexto(datos, "justificacion", clasificacion);
-    const std::string origen = datos.value("origen", "texto");
+    const std::string origen = leerTexto(datos, "origen", clasificacion);
+    const std::string origenFinal = origen.empty() ? "texto" : origen;
 
     bool tieneUbicacion = false;
     bool tieneLatLng = false;
@@ -818,8 +838,11 @@ json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
 
     ++contador;
     const std::string id = "EMG-" + std::to_string(contador);
-    const std::string reporteId = datos.value("reporte_id", id);
-    const std::string fecha = datos.value("fecha", GeneradorDatos::fechaHoraActual());
+    const std::string reporteId = leerTexto(datos, "reporte_id", clasificacion);
+    const std::string fecha = leerTexto(datos, "fecha", clasificacion);
+    const std::string reporteFinal = reporteId.empty() ? id : reporteId;
+    const std::string fechaFinal =
+        fecha.empty() ? GeneradorDatos::fechaHoraActual() : fecha;
 
     Emergencia emergencia;
     emergencia.setId(id);
@@ -836,11 +859,13 @@ json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
     emergencia.setDepartamentos(departamentos);
     emergencia.setConfianza(confianza);
     emergencia.setRequiereRevision(confianza >= 0.0 && confianza < 0.55);
-    emergencia.setProveedor(datos.value("proveedor", "panel"));
-    emergencia.setModelo(datos.value("modelo", ""));
+    const std::string proveedor = leerTexto(datos, "proveedor", clasificacion);
+    const std::string modelo = leerTexto(datos, "modelo", clasificacion);
+    emergencia.setProveedor(proveedor.empty() ? "panel" : proveedor);
+    emergencia.setModelo(modelo);
     emergencia.setAdvertencia(informe);
     emergencia.setTelefonoReportante(generador.generarTelefono());
-    emergencia.setFechaHora(fecha);
+    emergencia.setFechaHora(fechaFinal);
     if (tieneUbicacion) {
         emergencia.setUbicacion(coordenadas(x, y));
     }
@@ -856,20 +881,25 @@ json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
 
     Registro registro;
     registro.emergencia = emergencia;
-    registro.reporteId = reporteId;
+    registro.reporteId = reporteFinal;
     registro.informe = informe;
     registro.justificacion = justificacion;
-    registro.origen = origen;
+    registro.origen = origenFinal;
     registro.tieneUbicacion = tieneUbicacion;
     registro.zonaId = zona != nullptr ? zona->id : "";
     registro.zonaNombre = zona != nullptr ? zona->nombre : "";
-    registro.simulada = origen == "simulacion";
+    registro.simulada = origenFinal == "simulacion";
     registros[id] = registro;
 
     const json item = aJson(registros[id]);
     auditoria.guardarEmergencia(item);
-    auditoria.registrar(registro.simulada ? "simulacion" : "panel",
-                        "emergencia.creada", "emergencia", id, item, severidad);
+    auditoria.registrar(
+        registro.simulada ? "simulacion" : "panel", "emergencia.creada",
+        "emergencia", id, item, severidad,
+        "Se registró la emergencia " + id + " con severidad " +
+            std::to_string(severidad) + " en " +
+            (registro.zonaNombre.empty() ? "una zona sin nombre" : registro.zonaNombre) +
+            ".");
     return item;
 }
 
@@ -961,8 +991,11 @@ json ServicioOperaciones::atender(const std::string &id,
             }
             const json item = aJson(registro);
             auditoria.guardarEmergencia(item);
+            auditoria.eliminarAtencion(id, normalizado, false);
             auditoria.registrar("panel", "emergencia.atendida", "emergencia", id,
-                                item, registro.emergencia.getSeveridad());
+                                item, registro.emergencia.getSeveridad(),
+                                "Se cerró manualmente la atención de la emergencia " + id +
+                                    " en " + normalizado + ".");
             return item;
         }
         if (!mapaCargado) {
@@ -1026,8 +1059,10 @@ json ServicioOperaciones::atender(const std::string &id,
             gestor.registrarUsuario(usuario);
             const json item = aJson(registro);
             auditoria.guardarEmergencia(item);
+            auditoria.eliminarAtencion(id, normalizado, true);
             auditoria.registrar("panel", "emergencia.reabierta", "emergencia", id,
-                                item, registro.emergencia.getSeveridad());
+                                item, registro.emergencia.getSeveridad(),
+                                "Se reabrió la emergencia " + id + " en " + normalizado + ".");
             return item;
         }
         registro.atenciones[normalizado] = false;
@@ -1048,6 +1083,11 @@ json ServicioOperaciones::atender(const std::string &id,
 
     const json item = aJson(registro);
     auditoria.guardarEmergencia(item);
+    if (atendida && !registro.unidad.empty()) {
+        auditoria.guardarAtencion(atencionAJson(
+            id, normalizado, registro.unidad, "resuelta", registro.etaMin,
+            registro.ruta, true));
+    }
     auditoria.registrar(atendida ? "panel" : "panel",
                         atendida ? "emergencia.atendida" : "emergencia.reabierta",
                         "emergencia", id, item, registro.emergencia.getSeveridad());
@@ -1104,7 +1144,9 @@ json ServicioOperaciones::registrarUnidad(const std::string &departamento,
         if (unidad.id == id) {
             const json item = unidadAJson(unidad);
             auditoria.guardarUnidad(item);
-            auditoria.registrar("panel", "unidad.registrada", "unidad", id, item, 0);
+            auditoria.registrar("panel", "unidad.registrada", "unidad", id, item, 0,
+                                "Se registró la unidad " + id + " en " +
+                                    normalizado + ".");
             return item;
         }
     }
@@ -1137,7 +1179,8 @@ bool ServicioOperaciones::liberarUnidad(const std::string &id) {
         if (unidad.id == id) {
             const json item = unidadAJson(unidad);
             auditoria.guardarUnidad(item);
-            auditoria.registrar("panel", "unidad.liberada", "unidad", id, item, 0);
+            auditoria.registrar("panel", "unidad.liberada", "unidad", id, item, 0,
+                                "Se liberó manualmente la unidad " + id + ".");
             break;
         }
     }
@@ -1370,15 +1413,21 @@ void ServicioOperaciones::despacharSinBloqueo() {
 
             const json item = aJson(registro);
             auditoria.guardarEmergencia(item);
-            auditoria.registrar("automatizacion", "despacho.asignado", "emergencia",
-                                id, item, registro.emergencia.getSeveridad());
+            auditoria.guardarAtencion(atencionAJson(
+                id, departamento, idUnidad, "en_camino", etaMin, ruta, false));
+            auditoria.registrar(
+                "automatizacion", "despacho.asignado", "emergencia", id, item,
+                registro.emergencia.getSeveridad(),
+                "Se asignó la unidad " + idUnidad + " a la emergencia " + id +
+                    " para " + departamento + ".");
             for (const UnidadVista &unidad : recursos.listarUnidades()) {
                 if (unidad.id == idUnidad) {
                     const json unidadJson = unidadAJson(unidad);
                     auditoria.guardarUnidad(unidadJson);
-                    auditoria.registrar("automatizacion", "unidad.despachada", "unidad",
-                                        idUnidad, unidadJson,
-                                        registro.emergencia.getSeveridad());
+                    auditoria.registrar(
+                        "automatizacion", "unidad.despachada", "unidad", idUnidad,
+                        unidadJson, registro.emergencia.getSeveridad(),
+                        "La unidad " + idUnidad + " salió hacia la emergencia " + id + ".");
                     break;
                 }
             }
@@ -1406,16 +1455,23 @@ void ServicioOperaciones::resolverSinBloqueo(double minutos) {
 
         const json item = aJson(registro);
         auditoria.guardarEmergencia(item);
-        auditoria.registrar("automatizacion", "atencion.resuelta", "emergencia",
-                            completada.idUsuario, item,
-                            registro.emergencia.getSeveridad());
+        auditoria.guardarAtencion(atencionAJson(
+            completada.idUsuario, completada.departamento, completada.idUnidad,
+            "resuelta", registro.etaMin, registro.ruta, true));
+        auditoria.registrar(
+            "automatizacion", "atencion.resuelta", "emergencia",
+            completada.idUsuario, item, registro.emergencia.getSeveridad(),
+            "La unidad " + completada.idUnidad + " terminó de atender la emergencia " +
+                completada.idUsuario + " en " + completada.departamento + ".");
         for (const UnidadVista &unidad : recursos.listarUnidades()) {
             if (unidad.id == completada.idUnidad) {
                 const json unidadJson = unidadAJson(unidad);
                 auditoria.guardarUnidad(unidadJson);
-                auditoria.registrar("automatizacion", "unidad.liberada", "unidad",
-                                    completada.idUnidad, unidadJson,
-                                    registro.emergencia.getSeveridad());
+                auditoria.registrar(
+                    "automatizacion", "unidad.liberada", "unidad",
+                    completada.idUnidad, unidadJson, registro.emergencia.getSeveridad(),
+                    "La unidad " + completada.idUnidad + " quedó disponible después de " +
+                        completada.idUsuario + ".");
                 break;
             }
         }
@@ -1448,6 +1504,10 @@ json ServicioOperaciones::estadoAutomatizacionSinBloqueo() const {
             ++pendientes;
         }
     }
+    json enCola = json::object();
+    for (const std::string &departamento : DEPARTAMENTOS) {
+        enCola[departamento] = gestor.listarUsuarios(departamento).size();
+    }
     return {
         {"activa", autoActiva.load()},
         {"minutos_por_segundo", autoMinutosPorSegundo.load()},
@@ -1458,6 +1518,7 @@ json ServicioOperaciones::estadoAutomatizacionSinBloqueo() const {
         {"resueltas", autoResueltas.load()},
         {"emergencias", registros.size()},
         {"pendientes", pendientes},
+        {"en_cola", enCola},
     };
 }
 
@@ -1534,6 +1595,7 @@ json ServicioOperaciones::regenerarFlota(int unidadesPorDepartamento, bool persi
         throw ErrorOperacion(503, "No hay mapa cargado para ubicar la flota.");
     }
     const int cantidad = std::max(1, std::min(20, unidadesPorDepartamento));
+    auditoria.marcarAtencionesInterrumpidas();
     recursos = GestorRecursos();
     recursos.setMapa(&mapa);
     recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
@@ -1624,6 +1686,7 @@ void ServicioOperaciones::reiniciar() {
 }
 
 json ServicioOperaciones::cargarEstadoDesdeBD() {
+    auditoria.marcarAtencionesInterrumpidas();
     json emergencias = auditoria.cargarEmergencias();
     json unidades = auditoria.cargarUnidades();
     if (emergencias.empty() && unidades.empty()) {
@@ -1654,13 +1717,13 @@ json ServicioOperaciones::cargarEstadoDesdeBD() {
                 continue;
             }
             try {
+                // Las atenciones activas se marcaron como interrumpidas antes de
+                // cargar; por eso todas las unidades arrancan disponibles y el
+                // auto-despacho las vuelve a asignar.
                 recursos.registrarUnidad(departamento, item.value("id", ""),
                                          item.value("efectividad", 1.0),
                                          item.value("velocidad", 30.0),
                                          coordenadas(x, y));
-                if (item.value("estado", "disponible") == "en servicio") {
-                    recursos.marcarAsignada(item.value("id", ""), true);
-                }
             } catch (const std::exception &) {
             }
         }
@@ -1722,6 +1785,11 @@ void ServicioOperaciones::rehidratarEmergencia(const json &item) {
     registro.tieneUbicacion = tieneUbicacion;
     registro.zonaId = textoSeguro("zona");
     registro.zonaNombre = textoSeguro("zona_nombre");
+    if (registro.zonaNombre.empty() && !registro.zonaId.empty()) {
+        if (const ZonaCiudad *zona = zonas.porId(registro.zonaId)) {
+            registro.zonaNombre = zona->nombre;
+        }
+    }
     registro.simulada = item.value("simulada", false);
     if (item.contains("unidad") && !item["unidad"].is_null()) {
         registro.unidad = item["unidad"].get<std::string>();
@@ -1731,7 +1799,10 @@ void ServicioOperaciones::rehidratarEmergencia(const json &item) {
     }
     if (item.contains("ruta") && item["ruta"].is_object()) {
         const json &ruta = item["ruta"];
-        registro.ruta.distanciaKm = ruta.value("distancia_km", 0.0);
+        registro.ruta.distanciaKm =
+            ruta.contains("distancia_km") && !ruta["distancia_km"].is_null()
+                ? ruta["distancia_km"].get<double>()
+                : 0.0;
         if (ruta.contains("nodos") && ruta["nodos"].is_array()) {
             for (const json &nodo : ruta["nodos"]) {
                 if (nodo.is_number_integer()) {

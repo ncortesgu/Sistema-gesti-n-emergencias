@@ -183,14 +183,22 @@ point-in-polygon para saber en qué localidad está una emergencia.
 PostgreSQL guarda el estado que el motor ya procesó y una tabla de auditoría que no se puede
 editar:
 
-- `sge.emergencias`, `sge.emergencia_departamentos`, `sge.unidades`, `sge.encuestas`.
-- `auditoria.eventos`: `actor`, `tipo`, `entidad`, `datos jsonb`, `cambios jsonb`, hash
-  SHA-256 encadenado.
-- Triggers `AFTER INSERT/UPDATE/DELETE` copian `to_jsonb(NEW/OLD)`.
+- `sge.emergencias`, `sge.unidades`, `sge.encuestas`.
+- `sge.atenciones` y `sge.ruta_puntos`: la asignación, el estado y el trazado, un punto por fila.
+- `auditoria.eventos`: `actor`, `accion`, `modulo`, `referencia`, `severidad`,
+  `descripcion` legible y hash SHA-256 encadenado.
+- `auditoria.campos(evento_id, campo, valor)` y `auditoria.cambios(evento_id, campo,
+  valor_anterior, valor_nuevo)`: detalle atómico, sin JSON.
+- Triggers `AFTER INSERT/UPDATE/DELETE` convierten cada cambio en filas de `cambios`.
 - Un trigger `BEFORE UPDATE/DELETE` rechaza modificaciones (append-only).
-- Índices B-tree por fecha/tipo/entidad y GIN sobre `datos`.
+- Índices B-tree por fecha/acción/módulo; el detalle se busca por `campo`/`valor`.
 - Vistas: `sge.vista_desempeno`, `sge.vista_satisfaccion_departamento`,
   `auditoria.vista_resumen`.
+
+**Normalización:** el diseño cumple 1FN (valores atómicos, sin arreglos ni JSON),
+2FN (claves compuestas en las tablas puente) y 3FN (las entidades se referencian por
+clave, sin repetir nombres ni datos de otras tablas). Por eso la unidad y la ruta no se
+guardan dentro de `emergencias`: viven en `atenciones` y `ruta_puntos`.
 
 **Por qué:** el historial local del navegador no era auditable ni sobrevivía al equipo. La
 base permite consultar "quién hizo qué y cuándo", reconstruir el estado al reiniciar y
@@ -199,8 +207,8 @@ exportar la evidencia. Los triggers garantizan que ningún cliente se salte el r
 | Operación | Costo |
 |---|---|
 | Insertar evento | `O(1)` + índice |
-| Consultar por fecha/entidad | `O(log n + k)` |
-| Buscar texto en JSONB (GIN) | `O(log n + k)` aproximado |
+| Consultar por fecha/acción/módulo | `O(log n + k)` |
+| Buscar un campo de auditoría | `O(log n + k)` |
 | Rehidratar estado al arrancar | `O(n)` |
 
 Detalle completo: [`AUDITORIA.md`](AUDITORIA.md).
