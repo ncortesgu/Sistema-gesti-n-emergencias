@@ -261,6 +261,11 @@ El esquema se crea la primera vez con los scripts de `db/init/`. La auditoría e
 **append-only**, con triggers y hash SHA-256 encadenado. Detalle completo en
 [`docs/AUDITORIA.md`](docs/AUDITORIA.md).
 
+> En Windows, CMake desactiva libpq por defecto (`SGE_CON_POSTGRES=OFF`) porque la
+> libpq de Strawberry exporta símbolos `pthread` que chocan con el runtime de
+> `std::thread`. Docker (Linux) la activa siempre. Si tienes una libpq compatible,
+> configura con `-DSGE_CON_POSTGRES=ON`.
+
 ## Pruebas automáticas
 
 ```powershell
