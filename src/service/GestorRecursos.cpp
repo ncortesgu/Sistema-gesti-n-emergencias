@@ -177,6 +177,10 @@ bool GestorRecursos::asignarUnidad(Usuario& usuario, std::string& idUnidad) {
         usuario.getDepartamento(),
         tiempoLlegada,
         tiempoResolucion,
+        tiempoLlegada,
+        Ruta(),
+        mejorUnidad->getUbicacion(),
+        usuario.getUbicacion(),
         EstadoAtencion::EnCamino
     };
 
@@ -265,7 +269,8 @@ ResultadoAsignacion GestorRecursos::asignarUnidadVial(Usuario& usuario, std::str
     idUnidad = mejorUnidad->getId();
     atencionesActivas.push_back(AtencionActiva{
         usuario.getId(), mejorUnidad->getId(), usuario.getDepartamento(), mejorLlegada,
-        tiempoResolucion, EstadoAtencion::EnCamino});
+        tiempoResolucion, mejorLlegada, ruta, mejorUnidad->getUbicacion(),
+        usuario.getUbicacion(), EstadoAtencion::EnCamino});
     return ResultadoAsignacion::Asignada;
 }
 
@@ -402,6 +407,73 @@ bool GestorRecursos::finalizarAtencion(const std::string& idUsuario,
         return true;
     }
     return false;
+}
+
+void GestorRecursos::actualizarPosiciones() {
+    for (AtencionActiva &atencion : atencionesActivas) {
+        Unidad *unidad = nullptr;
+        auto itDepartamento = recursos.find(atencion.departamento);
+        if (itDepartamento == recursos.end()) {
+            continue;
+        }
+        for (Unidad &candidata : itDepartamento->second) {
+            if (candidata.getId() == atencion.idUnidad) {
+                unidad = &candidata;
+                break;
+            }
+        }
+        if (unidad == nullptr) {
+            continue;
+        }
+
+        if (atencion.estado == EstadoAtencion::Atendiendo) {
+            unidad->setUbicacion(atencion.destino);
+            continue;
+        }
+
+        const double inicial = atencion.tiempoLlegadaInicial;
+        double progreso = inicial > 0.0
+                              ? 1.0 - (atencion.tiempoLlegadaRestante / inicial)
+                              : 1.0;
+        progreso = std::max(0.0, std::min(1.0, progreso));
+
+        coordenadas posicion = atencion.origen;
+        if (atencion.ruta.puntos.size() >= 2) {
+            double total = 0.0;
+            std::vector<double> acumulado(atencion.ruta.puntos.size(), 0.0);
+            for (std::size_t i = 1; i < atencion.ruta.puntos.size(); ++i) {
+                total += GrafoVial::distanciaHaversineKm(
+                    atencion.ruta.puntos[i - 1].lat, atencion.ruta.puntos[i - 1].lng,
+                    atencion.ruta.puntos[i].lat, atencion.ruta.puntos[i].lng);
+                acumulado[i] = total;
+            }
+            const double objetivo = progreso * total;
+            std::size_t segmento = 1;
+            while (segmento < acumulado.size() && acumulado[segmento] < objetivo) {
+                ++segmento;
+            }
+            segmento = std::min(segmento, atencion.ruta.puntos.size() - 1);
+            const double inicio = acumulado[segmento - 1];
+            const double largo = std::max(1e-9, acumulado[segmento] - inicio);
+            const double fraccion = std::max(0.0, std::min(1.0, (objetivo - inicio) / largo));
+            const PuntoRuta &a = atencion.ruta.puntos[segmento - 1];
+            const PuntoRuta &b = atencion.ruta.puntos[segmento];
+            const double lat = a.lat + (b.lat - a.lat) * fraccion;
+            const double lng = a.lng + (b.lng - a.lng) * fraccion;
+            if (mapa != nullptr && mapa->tieneZona()) {
+                posicion = mapa->aCuadricula(lat, lng);
+            }
+        } else {
+            const int x = static_cast<int>(std::lround(
+                atencion.origen.getX() +
+                (atencion.destino.getX() - atencion.origen.getX()) * progreso));
+            const int y = static_cast<int>(std::lround(
+                atencion.origen.getY() +
+                (atencion.destino.getY() - atencion.origen.getY()) * progreso));
+            posicion = coordenadas(x, y);
+        }
+        unidad->setUbicacion(posicion);
+    }
 }
 
 void GestorRecursos::infoUnidad(

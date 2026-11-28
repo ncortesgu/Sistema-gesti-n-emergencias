@@ -145,6 +145,10 @@ public:
     // es finito y positivo.
     int nodoMasCercano(const coordenadas &ubicacion, double radioMaxKm) const;
 
+    // Convierte lat/lng a la cuadrícula interna 0-1000 usando la zona del mapa.
+    // Lanza std::logic_error si no hay zona definida.
+    coordenadas aCuadricula(double lat, double lng) const;
+
     // Camino de menor costo desde `origen` hacia todos los nodos, siguiendo el
     // sentido de las calles. O((V + E) log V). Lanza std::invalid_argument si la
     // función de costo devuelve un valor negativo o no finito.

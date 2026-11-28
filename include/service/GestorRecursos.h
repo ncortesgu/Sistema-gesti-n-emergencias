@@ -59,6 +59,11 @@ class GestorRecursos {
 
             double tiempoLlegadaRestante;
             double tiempoAtencionRestante;
+            double tiempoLlegadaInicial = 0.0;
+
+            Ruta ruta;
+            coordenadas origen;
+            coordenadas destino;
 
             EstadoAtencion estado;
         };
@@ -141,6 +146,11 @@ class GestorRecursos {
         bool finalizarAtencion(const std::string& idUsuario,
                                const std::string& departamento,
                                std::string& idUnidad);
+
+        // Mueve cada unidad asignada a lo largo de su ruta según el progreso de la
+        // atención. Se llama en cada paso automático para que el panel vea el
+        // desplazamiento real de los equipos.
+        void actualizarPosiciones();
 
 };
 

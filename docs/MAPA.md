@@ -61,7 +61,7 @@ muestra en la leyenda y en el panel «Zonas».
 
 La asignación de una unidad:
 
-1. Engancha la emergencia al nodo vial más cercano (radio urbano de 350 m).
+1. Engancha la emergencia al nodo vial más cercano (radio urbano de 800 m).
 2. Engancha cada unidad libre de su departamento.
 3. Corre Dijkstra desde cada unidad y descarta las que no tienen camino.
 4. Elige la de menor tiempo total (llegada + resolución por efectividad).
@@ -104,7 +104,11 @@ El hilo de automatización recorre las emergencias pendientes por severidad:
 2. Pide a `GestorRecursos` la unidad libre con menor ETA usando Dijkstra.
 3. Registra `despacho.asignado` y expone `despachos` en `/api/colas`
    (`en_camino` / `atendiendo`, unidad y `restante_seg`).
-4. Avanza el reloj (`MINUTOS_POR_SEGUNDO`, por defecto 1 minuto por segundo real).
+4. Avanza el reloj (`MINUTOS_POR_SEGUNDO`, por defecto 1 minuto por segundo real) y
+   **mueve la unidad por la ruta** (`actualizarPosiciones`), interpolando lat/lng según el
+   progreso. El panel refresca las unidades cada 2 s mientras el auto-despacho está activo y
+   anima el marcador con una transición CSS; el popup muestra `en_camino` / `atendiendo`,
+   emergencia asignada y segundos restantes.
 5. Al terminar ruta + resolución, marca la atención, libera la unidad y registra
    `atencion.resuelta`.
 

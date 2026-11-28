@@ -161,6 +161,17 @@ PuntoRuta GrafoVial::puntoGeografico(const coordenadas &ubicacion) const {
                      zonaOeste + (ubicacion.getX() / 1000.0) * (zonaEste - zonaOeste)};
 }
 
+coordenadas GrafoVial::aCuadricula(double lat, double lng) const {
+    if (!zonaDefinida) {
+        throw std::logic_error("El grafo no tiene zona geográfica definida.");
+    }
+    const double x = (lng - zonaOeste) / (zonaEste - zonaOeste) * 1000.0;
+    const double y = (zonaNorte - lat) / (zonaNorte - zonaSur) * 1000.0;
+    const long xi = std::lround(std::max(0.0, std::min(1000.0, x)));
+    const long yi = std::lround(std::max(0.0, std::min(1000.0, y)));
+    return coordenadas(static_cast<int>(xi), static_cast<int>(yi));
+}
+
 bool GrafoVial::vacio() const { return nodos.empty(); }
 
 int GrafoVial::cantidadNodos() const { return static_cast<int>(nodos.size()); }

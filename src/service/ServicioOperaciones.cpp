@@ -24,7 +24,7 @@ const std::vector<std::string> DEPARTAMENTOS = {
 
 // En una ciudad densa un punto puede estar a más de 150 m de una vía arterial
 // (el valor de laboratorio de RADIO_ENGANCHE_KM). Se usa un radio urbano mayor.
-constexpr double RADIO_ENGANCHE_CIUDAD_KM = 0.350;
+constexpr double RADIO_ENGANCHE_CIUDAD_KM = 0.800;
 
 const char *PREFIJO_DEPARTAMENTO(const std::string &departamento) {
     if (departamento == "bomberos") return "BOM";
@@ -471,6 +471,23 @@ json ServicioOperaciones::unidadAJson(const UnidadVista &unidad) const {
     item["departamento"] = unidad.departamento;
     item["estado"] = unidad.asignada ? "en servicio" : "disponible";
     item["disponible"] = !unidad.asignada;
+    std::string actividad = "disponible";
+    std::string emergenciaId;
+    double restanteSegundos = -1.0;
+    const double escala = std::max(0.01, autoMinutosPorSegundo.load());
+    for (const AtencionVista &atencion : recursos.listarAtencionesActivas()) {
+        if (atencion.idUnidad != unidad.id) {
+            continue;
+        }
+        actividad = atencion.estado == EstadoAtencion::EnCamino ? "en_camino" : "atendiendo";
+        emergenciaId = atencion.idUsuario;
+        restanteSegundos =
+            (atencion.tiempoLlegadaRestante + atencion.tiempoAtencionRestante) / escala;
+        break;
+    }
+    item["actividad"] = actividad;
+    item["emergencia_id"] = emergenciaId.empty() ? json(nullptr) : json(emergenciaId);
+    item["restante_seg"] = restanteSegundos;
     item["x"] = unidad.x;
     item["y"] = unidad.y;
     item["efectividad"] = unidad.efectividad;
@@ -1430,6 +1447,7 @@ json ServicioOperaciones::pasoAutomatizacion(double minutos) {
     std::lock_guard<std::mutex> bloqueo(mutex);
     resolverSinBloqueo(std::max(0.0, minutos));
     despacharSinBloqueo();
+    recursos.actualizarPosiciones();
     return estadoAutomatizacionSinBloqueo();
 }
 

@@ -318,6 +318,7 @@ const DEPT_COLORS = {
 };
 let tacticalMap = null;
 let tacticalLayers = null;
+let tacticalUnitMarkers = new Map();
 let intakeMap = null;
 let intakeMarker = null;
 let localitiesGeoJson = null;
@@ -2561,6 +2562,9 @@ function normalizeUnit(raw) {
     zona_nombre: stringValue(pickValue(objects, ['zona_nombre', 'localidad_nombre'])) || null,
     efectividad: firstNumber(pickValue(objects, ['efectividad', 'effectiveness'])),
     velocidad: firstNumber(pickValue(objects, ['velocidad', 'speed'])),
+    actividad: stringValue(pickValue(objects, ['actividad'])) || 'disponible',
+    emergencia_id: stringValue(pickValue(objects, ['emergencia_id'])) || null,
+    restante_seg: firstNumber(pickValue(objects, ['restante_seg', 'restante'])),
     raw
   };
 }
@@ -3064,9 +3068,10 @@ function emergencyIcon(item) {
 }
 
 function unitIcon(unit) {
+  const actividad = unit.actividad || (unit.disponible ? 'disponible' : 'en_camino');
   return L.divIcon({
-    className: 'sge-map-icon',
-    html: `<div class="unit-marker${unit.disponible ? '' : ' is-busy'}" title="${escapeHtml(unit.nombre)}">${escapeHtml(unit.id.slice(0, 6))}</div>`,
+    className: `sge-map-icon unit-live unit-${actividad}`,
+    html: `<div class="unit-marker${unit.disponible ? '' : ' is-busy'} is-${actividad}" title="${escapeHtml(unit.nombre)}">${escapeHtml(unit.id.slice(0, 6))}${actividad === 'en_camino' ? '<span class="unit-pulse"></span>' : ''}</div>`,
     iconSize: [30, 20],
     iconAnchor: [15, 10],
     popupAnchor: [0, -10]
@@ -3086,9 +3091,13 @@ function emergencyPopup(item) {
 }
 
 function unitPopup(unit) {
+  const actividad = unit.actividad === 'atendiendo'
+    ? 'ATENDIENDO'
+    : unit.actividad === 'en_camino' ? `EN CAMINO${Number.isFinite(unit.restante_seg) ? ` · ${Math.ceil(unit.restante_seg)} s` : ''}` : 'DISPONIBLE';
   return `<div class="map-popup">
     <strong>${escapeHtml(unit.nombre)}</strong>
     <span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.estado)}</span>
+    <span>${actividad}${unit.emergencia_id ? ` · ${escapeHtml(unit.emergencia_id)}` : ''}</span>
     <span>${escapeHtml(unit.zona_nombre || 'Sin zona')} · ${unit.lat !== null ? `${Number(unit.lat).toFixed(4)}, ${Number(unit.lng).toFixed(4)}` : 'Sin GPS'}</span>
   </div>`;
 }
@@ -3144,6 +3153,7 @@ function ensureTacticalMap() {
     tacticalMap.remove();
     tacticalMap = null;
     tacticalLayers = null;
+    tacticalUnitMarkers.clear();
   }
   tacticalMap = L.map(container, {
     center: BOGOTA_CENTER,
@@ -3171,7 +3181,6 @@ function ensureTacticalMap() {
 function refreshTacticalLayers() {
   if (!tacticalMap || !tacticalLayers) return;
   tacticalLayers.emergencies.clearLayers();
-  tacticalLayers.units.clearLayers();
   tacticalLayers.routes.clearLayers();
   const items = filteredMapEmergencyItems().filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
   for (const item of items) {
@@ -3188,10 +3197,27 @@ function refreshTacticalLayers() {
       }).addTo(tacticalLayers.routes);
     }
   }
+  const visibles = new Set();
   for (const unit of filteredMapUnits().filter((unit) => Number.isFinite(unit.lat) && Number.isFinite(unit.lng))) {
-    L.marker([unit.lat, unit.lng], { icon: unitIcon(unit), title: unit.nombre })
-      .bindPopup(unitPopup(unit))
-      .addTo(tacticalLayers.units);
+    visibles.add(unit.id);
+    const existente = tacticalUnitMarkers.get(unit.id);
+    if (existente) {
+      existente.setLatLng([unit.lat, unit.lng]);
+      existente.setIcon(unitIcon(unit));
+      existente.setPopupContent(unitPopup(unit));
+    } else {
+      const marker = L.marker([unit.lat, unit.lng], { icon: unitIcon(unit), title: unit.nombre })
+        .bindPopup(unitPopup(unit))
+        .addTo(tacticalLayers.units);
+      marker.unitId = unit.id;
+      tacticalUnitMarkers.set(unit.id, marker);
+    }
+  }
+  for (const [id, marker] of tacticalUnitMarkers) {
+    if (!visibles.has(id)) {
+      tacticalLayers.units.removeLayer(marker);
+      tacticalUnitMarkers.delete(id);
+    }
   }
   const counter = document.getElementById('map-counts');
   if (counter) counter.textContent = `${items.length} emergencias · ${filteredMapUnits().filter((u) => Number.isFinite(u.lat)).length} unidades`;
@@ -3200,9 +3226,15 @@ function refreshTacticalLayers() {
 }
 
 function unitRowHtml(unit) {
+  const estado = unit.actividad === 'atendiendo'
+    ? `ATENDIENDO${Number.isFinite(unit.restante_seg) ? ` · ${Math.ceil(unit.restante_seg)} s` : ''}`
+    : unit.actividad === 'en_camino'
+      ? `EN CAMINO${Number.isFinite(unit.restante_seg) ? ` · ${Math.ceil(unit.restante_seg)} s` : ''}`
+      : unit.disponible ? 'DISPONIBLE' : 'EN SERVICIO';
+  const badge = unit.actividad === 'en_camino' || unit.actividad === 'atendiendo' ? 'badge-warn' : unit.disponible ? 'badge-success' : 'badge-muted';
   return `<div class="unit-row">
-    <div><strong>${escapeHtml(unit.nombre)}</strong><span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.zona_nombre || 'Sin zona')} · ${escapeHtml(unit.estado)}</span></div>
-    <span class="badge ${unit.disponible ? 'badge-success' : 'badge-muted'}">${unit.disponible ? 'DISPONIBLE' : 'EN SERVICIO'}</span>
+    <div><strong>${escapeHtml(unit.nombre)}</strong><span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.zona_nombre || 'Sin zona')}${unit.emergencia_id ? ` · ${escapeHtml(unit.emergencia_id)}` : ''}</span></div>
+    <span class="badge ${badge}">${escapeHtml(estado)}</span>
   </div>`;
 }
 
@@ -3367,10 +3399,11 @@ async function routeMap(token) {
   ensureTacticalMap();
   ensureLocalities();
   updateMapSide();
+  const intervaloMapa = state.automation.data?.activa ? 2000 : state.config.refreshSec * 1000;
   startPolling(async () => {
     await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true }), loadSimulationState(), loadAutomationState()]);
     if (token === routeToken && activeRoute.name === 'mapa') updateMapSide();
-  }, state.config.refreshSec * 1000);
+  }, intervaloMapa);
 }
 
 function openUnitDialog(unit) {

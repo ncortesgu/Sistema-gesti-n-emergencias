@@ -2106,3 +2106,34 @@ a:hover { color: var(--gold-bright); }
   .filter-grid { grid-template-columns: 1fr; }
   .audit-metrics { grid-template-columns: 1fr; }
 }
+
+/* Movimiento y actividad de unidades */
+.leaflet-marker-icon.unit-live {
+  transition: transform 1.2s linear;
+}
+.sge-map-icon .unit-marker.is-en_camino {
+  border-color: #ffc000;
+  box-shadow: 0 0 0 1px #000, 0 0 12px rgba(255, 192, 0, .75);
+  animation: unit-blink 1.2s ease-in-out infinite;
+}
+.sge-map-icon .unit-marker.is-atendiendo {
+  border-color: #6fcf97;
+  background: #0e2617;
+  box-shadow: 0 0 0 1px #000, 0 0 14px rgba(111, 207, 151, .85);
+}
+.sge-map-icon .unit-marker .unit-pulse {
+  position: absolute;
+  inset: -5px;
+  border: 1px solid #ffc000;
+  border-radius: 4px;
+  animation: unit-pulse 1.1s ease-out infinite;
+  pointer-events: none;
+}
+@keyframes unit-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+@keyframes unit-pulse {
+  0% { transform: scale(.85); opacity: .9; }
+  100% { transform: scale(1.35); opacity: 0; }
+}
