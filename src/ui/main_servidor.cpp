@@ -1,10 +1,14 @@
+#include <algorithm>
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include <httplib.h>
 #include <nlohmann/json.hpp>
 
+#include "../../include/service/ArbolEncuestas.h"
+#include "../../include/service/GeneradorEncuestas.h"
 #include "../../include/service/ServicioOperaciones.h"
 
 using json = nlohmann::json;
@@ -31,6 +35,16 @@ std::string variableEntorno(const std::string &nombre, const std::string &defect
     return valor;
 }
 
+json encuestaAJson(const Encuesta &e) {
+    return {
+        {"id", e.getId()},
+        {"telefonoUsuario", e.getTelefonoUsuario()},
+        {"departamento", e.getDepartamento()},
+        {"calificacion", e.getCalificacion()},
+        {"comentario", e.getComentario()}
+    };
+}
+
 } // namespace
 
 int main() {
@@ -50,6 +64,11 @@ int main() {
     }
     std::cout << "Mapa vial cargado desde " << archivoMapa << std::endl;
 
+    // ==================== INICIALIZACION ABB ENCUESTAS ====================
+    ArbolEncuestas arbolEncuestas;
+    GeneradorEncuestas generadorEncuestas;
+    generadorEncuestas.generarLote(arbolEncuestas, 20);
+
     int puerto = 9000;
     try {
         puerto = std::stoi(variableEntorno("CPP_API_PORT", "9000"));
@@ -60,7 +79,7 @@ int main() {
     httplib::Server servidor;
     servidor.set_post_routing_handler([](const httplib::Request &, httplib::Response &res) {
         res.set_header("Access-Control-Allow-Origin", "*");
-        res.set_header("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS");
+        res.set_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
         res.set_header("Access-Control-Allow-Headers", "Content-Type");
     });
 
@@ -169,7 +188,7 @@ int main() {
                       try {
                           const json datos = leerCuerpo(req);
                           if (!datos.is_object()) {
-                              responder(res, 422, {{"detail", "Datos de unidad inv?lidos."}});
+                              responder(res, 422, {{"detail", "Datos de unidad inválidos."}});
                               return;
                           }
                           const std::string id = datos.value("id", "");
@@ -187,7 +206,7 @@ int main() {
                       } catch (const json::exception &excepcion) {
                           responder(res, 400,
                                     {{"detail",
-                                      std::string("JSON inv?lido: ") + excepcion.what()}});
+                                      std::string("JSON inválido: ") + excepcion.what()}});
                       } catch (const std::exception &excepcion) {
                           responder(res, 500, {{"detail", excepcion.what()}});
                       }
@@ -217,6 +236,134 @@ int main() {
                           responder(res, 500, {{"detail", excepcion.what()}});
                       }
                   });
+
+    // ==================== MODULO ENCUESTAS DE SATISFACCION (ABB) ====================
+    // GET /api/encuestas -> Histograma + Minimo/Maximo + Lista ordenada in-order
+    servidor.Get("/api/encuestas", [&arbolEncuestas](const httplib::Request &, httplib::Response &res) {
+        try {
+            const std::vector<Encuesta> ordenadas = arbolEncuestas.obtenerOrdenadas();
+            int conteo[6] = {0, 0, 0, 0, 0, 0};
+            json lista = json::array();
+
+            for (const auto &e : ordenadas) {
+                int cal = e.getCalificacion();
+                if (cal >= 1 && cal <= 5) {
+                    conteo[cal]++;
+                }
+                lista.push_back(encuestaAJson(e));
+            }
+
+            json histJson = {
+                {"1", conteo[1]},
+                {"2", conteo[2]},
+                {"3", conteo[3]},
+                {"4", conteo[4]},
+                {"5", conteo[5]}
+            };
+
+            json minJson = nullptr;
+            if (const Encuesta *minEnc = arbolEncuestas.obtenerMinimo()) {
+                minJson = encuestaAJson(*minEnc);
+            }
+
+            json maxJson = nullptr;
+            if (const Encuesta *maxEnc = arbolEncuestas.obtenerMaximo()) {
+                maxJson = encuestaAJson(*maxEnc);
+            }
+
+            responder(res, 200, {
+                {"total", arbolEncuestas.getCantidad()},
+                {"histograma", histJson},
+                {"minimo", minJson},
+                {"maximo", maxJson},
+                {"encuestas", lista}
+            });
+        } catch (const std::exception &excepcion) {
+            responder(res, 500, {{"detail", excepcion.what()}});
+        }
+    });
+
+    // GET /api/encuestas/rango?min=1&max=2 -> Busqueda por rango O(h + k)
+    servidor.Get("/api/encuestas/rango", [&arbolEncuestas](const httplib::Request &req, httplib::Response &res) {
+        try {
+            int minCal = req.has_param("min") ? std::stoi(req.get_param_value("min")) : 1;
+            int maxCal = req.has_param("max") ? std::stoi(req.get_param_value("max")) : 5;
+            if (minCal > maxCal) std::swap(minCal, maxCal);
+
+            json resultados = json::array();
+            for (const auto &e : arbolEncuestas.buscarPorRango(minCal, maxCal)) {
+                resultados.push_back(encuestaAJson(e));
+            }
+            responder(res, 200, {
+                {"min", minCal},
+                {"max", maxCal},
+                {"total", resultados.size()},
+                {"encuestas", resultados}
+            });
+        } catch (const std::exception &excepcion) {
+            responder(res, 400, {{"detail", excepcion.what()}});
+        }
+    });
+
+    // POST /api/encuestas -> Insertar nueva encuesta O(h)
+    servidor.Post("/api/encuestas", [&arbolEncuestas](const httplib::Request &req, httplib::Response &res) {
+        try {
+            const json datos = leerCuerpo(req);
+            std::string id = datos.value("id", "ENC-" + std::to_string(1000 + arbolEncuestas.getCantidad() + 1));
+            std::string telefono = datos.value("telefonoUsuario", "3000000000");
+            std::string departamento = datos.value("departamento", "bomberos");
+            int calificacion = std::clamp(datos.value("calificacion", 5), 1, 5);
+            std::string comentario = datos.value("comentario", "Sin comentario adicional.");
+
+            Encuesta nueva(id, telefono, departamento, calificacion, comentario);
+            arbolEncuestas.insertar(nueva);
+            responder(res, 200, {{"estado", "creada"}, {"encuesta", encuestaAJson(nueva)}});
+        } catch (const std::exception &excepcion) {
+            responder(res, 400, {{"detail", excepcion.what()}});
+        }
+    });
+
+    // POST /api/encuestas/regenerar -> Limpiar ABB y poblar con N encuestas aleatorias
+    servidor.Post("/api/encuestas/regenerar",
+                  [&arbolEncuestas, &generadorEncuestas](const httplib::Request &req, httplib::Response &res) {
+                      try {
+                          const json datos = leerCuerpo(req);
+                          int cantidad = std::clamp(datos.value("cantidad", 25), 5, 200);
+                          for (const auto &e : arbolEncuestas.obtenerOrdenadas()) {
+                              arbolEncuestas.eliminar(e.getCalificacion(), e.getId());
+                          }
+                          generadorEncuestas.generarLote(arbolEncuestas, cantidad);
+                          responder(res, 200, {{"estado", "regenerado"}, {"total", arbolEncuestas.getCantidad()}});
+                      } catch (const std::exception &excepcion) {
+                          responder(res, 500, {{"detail", excepcion.what()}});
+                      }
+                  });
+
+    // DELETE /api/encuestas/:id -> Eliminar nodo del ABB O(h)
+    servidor.Delete(R"(/api/encuestas/([^/]+))", [&arbolEncuestas](const httplib::Request &req, httplib::Response &res) {
+        try {
+            const std::string id = req.matches[1].str();
+            bool eliminado = false;
+            if (req.has_param("calificacion")) {
+                int cal = std::stoi(req.get_param_value("calificacion"));
+                eliminado = arbolEncuestas.eliminar(cal, id);
+            } else {
+                for (const auto &e : arbolEncuestas.obtenerOrdenadas()) {
+                    if (e.getId() == id) {
+                        eliminado = arbolEncuestas.eliminar(e.getCalificacion(), id);
+                        break;
+                    }
+                }
+            }
+            if (!eliminado) {
+                responder(res, 404, {{"detail", "Encuesta no encontrada en el ABB."}});
+                return;
+            }
+            responder(res, 200, {{"estado", "eliminada"}, {"id", id}});
+        } catch (const std::exception &excepcion) {
+            responder(res, 500, {{"detail", excepcion.what()}});
+        }
+    });
 
     std::cout << "Core C++ escuchando en 0.0.0.0:" << puerto
               << " (unidades: " << archivoUnidades << ")\n";

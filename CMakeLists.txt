@@ -35,6 +35,7 @@ add_library(emergencias_core STATIC
     src/model/coordenadas.cpp
     src/model/unidad.cpp
     src/model/emergencia.cpp
+    src/model/Encuesta.cpp
     src/service/GestorDepartamentos.cpp
     src/service/GestorRecursos.cpp
     src/service/GrafoVial.cpp
@@ -43,6 +44,8 @@ add_library(emergencias_core STATIC
     src/service/ProcesadorEmergencias.cpp
     src/service/ServicioOperaciones.cpp
     src/service/GrabadorAudio.cpp
+    src/service/ArbolEncuestas.cpp
+    src/service/GeneradorEncuestas.cpp
 )
 
 target_include_directories(emergencias_core
@@ -100,3 +103,13 @@ if(MSVC)
 endif()
 enable_testing()
 add_test(NAME pruebas_grafo COMMAND pruebas_grafo)
+
+# ============================================================
+# Módulo de Encuestas de Satisfacción (árbol de búsqueda binaria)
+# Ejecutable aparte, aislado del resto del proyecto.
+# ============================================================
+add_executable(demo_encuestas src/ui/main_encuestas.cpp)
+target_link_libraries(demo_encuestas PRIVATE emergencias_core)
+if(MSVC)
+    target_compile_options(demo_encuestas PRIVATE /utf-8)
+endif()
