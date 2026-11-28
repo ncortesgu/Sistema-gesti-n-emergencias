@@ -378,6 +378,8 @@ std::vector<AtencionVista> GestorRecursos::listarAtencionesActivas() const {
             atencion.departamento,
             atencion.tiempoLlegadaRestante,
             atencion.tiempoAtencionRestante,
+            atencion.tiempoLlegadaInicial,
+            atencion.ruta,
             atencion.estado,
         });
     }

@@ -40,6 +40,8 @@ struct AtencionVista {
     std::string departamento;
     double tiempoLlegadaRestante = 0.0;
     double tiempoAtencionRestante = 0.0;
+    double tiempoLlegadaInicial = 0.0;
+    Ruta ruta;
     EstadoAtencion estado = EstadoAtencion::EnCamino;
 };
 

@@ -106,9 +106,10 @@ El hilo de automatización recorre las emergencias pendientes por severidad:
    (`en_camino` / `atendiendo`, unidad y `restante_seg`).
 4. Avanza el reloj (`MINUTOS_POR_SEGUNDO`, por defecto 1 minuto por segundo real) y
    **mueve la unidad por la ruta** (`actualizarPosiciones`), interpolando lat/lng según el
-   progreso. El panel refresca las unidades cada 2 s mientras el auto-despacho está activo y
-   anima el marcador con una transición CSS; el popup muestra `en_camino` / `atendiendo`,
-   emergencia asignada y segundos restantes.
+   progreso. El panel refresca las unidades cada 2 s mientras el auto-despacho está activo, anima el
+   marcador con una transición CSS y dibuja la **ruta activa resaltada** (halo + línea
+   punteada animada del color del departamento, con punto de destino). El popup muestra
+   `en_camino` / `atendiendo`, emergencia asignada y segundos restantes.
 5. Al terminar ruta + resolución, marca la atención, libera la unidad y registra
    `atencion.resuelta`.
 

@@ -474,6 +474,8 @@ json ServicioOperaciones::unidadAJson(const UnidadVista &unidad) const {
     std::string actividad = "disponible";
     std::string emergenciaId;
     double restanteSegundos = -1.0;
+    Ruta rutaUnidad;
+    double etaUnidad = -1.0;
     const double escala = std::max(0.01, autoMinutosPorSegundo.load());
     for (const AtencionVista &atencion : recursos.listarAtencionesActivas()) {
         if (atencion.idUnidad != unidad.id) {
@@ -483,11 +485,27 @@ json ServicioOperaciones::unidadAJson(const UnidadVista &unidad) const {
         emergenciaId = atencion.idUsuario;
         restanteSegundos =
             (atencion.tiempoLlegadaRestante + atencion.tiempoAtencionRestante) / escala;
+        rutaUnidad = atencion.ruta;
+        etaUnidad = atencion.tiempoLlegadaInicial;
         break;
     }
     item["actividad"] = actividad;
     item["emergencia_id"] = emergenciaId.empty() ? json(nullptr) : json(emergenciaId);
     item["restante_seg"] = restanteSegundos;
+    if (rutaUnidad.valida()) {
+        json puntos = json::array();
+        for (const PuntoRuta &punto : rutaUnidad.puntos) {
+            puntos.push_back({punto.lat, punto.lng});
+        }
+        item["ruta"] = {
+            {"distancia_km", rutaUnidad.distanciaKm},
+            {"puntos", puntos},
+        };
+        item["eta_min"] = etaUnidad;
+    } else {
+        item["ruta"] = nullptr;
+        item["eta_min"] = nullptr;
+    }
     item["x"] = unidad.x;
     item["y"] = unidad.y;
     item["efectividad"] = unidad.efectividad;

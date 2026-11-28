@@ -319,6 +319,7 @@ const DEPT_COLORS = {
 let tacticalMap = null;
 let tacticalLayers = null;
 let tacticalUnitMarkers = new Map();
+let tacticalUnitRoutes = new Map();
 let intakeMap = null;
 let intakeMarker = null;
 let localitiesGeoJson = null;
@@ -2565,6 +2566,8 @@ function normalizeUnit(raw) {
     actividad: stringValue(pickValue(objects, ['actividad'])) || 'disponible',
     emergencia_id: stringValue(pickValue(objects, ['emergencia_id'])) || null,
     restante_seg: firstNumber(pickValue(objects, ['restante_seg', 'restante'])),
+    ruta: isObject(raw.ruta) ? raw.ruta : null,
+    eta_min: firstNumber(pickValue(objects, ['eta_min'])),
     raw
   };
 }
@@ -3154,6 +3157,7 @@ function ensureTacticalMap() {
     tacticalMap = null;
     tacticalLayers = null;
     tacticalUnitMarkers.clear();
+    tacticalUnitRoutes.clear();
   }
   tacticalMap = L.map(container, {
     center: BOGOTA_CENTER,
@@ -3166,6 +3170,7 @@ function ensureTacticalMap() {
     roads: L.layerGroup().addTo(tacticalMap),
     zones: L.layerGroup().addTo(tacticalMap),
     routes: L.layerGroup().addTo(tacticalMap),
+    unitRoutes: L.layerGroup().addTo(tacticalMap),
     units: L.layerGroup().addTo(tacticalMap),
     emergencies: L.layerGroup().addTo(tacticalMap)
   };
@@ -3219,6 +3224,68 @@ function refreshTacticalLayers() {
       tacticalUnitMarkers.delete(id);
     }
   }
+
+  const rutasVisibles = new Set();
+  for (const unit of filteredMapUnits()) {
+    const puntos = unit.ruta?.puntos;
+    let latlngs = Array.isArray(puntos) && puntos.length >= 2
+      ? puntos.map(([lat, lng]) => [lat, lng])
+      : null;
+    if (!latlngs && Number.isFinite(unit.lat) && Number.isFinite(unit.lng) && unit.emergencia_id) {
+      const destino = state.queues.data.find((item) => item.id === unit.emergencia_id);
+      if (destino && Number.isFinite(destino.lat) && Number.isFinite(destino.lng)) {
+        latlngs = [[unit.lat, unit.lng], [destino.lat, destino.lng]];
+      }
+    }
+    if (!latlngs) continue;
+    const color = DEPT_COLORS[unit.departamento] || '#d4af37';
+    const existente = tacticalUnitRoutes.get(unit.id);
+    if (existente) {
+      existente.halo.setLatLngs(latlngs);
+      existente.line.setLatLngs(latlngs);
+      existente.line.setStyle({ color });
+      existente.halo.setStyle({ color });
+      existente.end.setLatLng(latlngs[latlngs.length - 1]);
+      existente.end.setStyle({ color });
+    } else {
+      const halo = L.polyline(latlngs, {
+        color,
+        weight: 14,
+        opacity: 0.16,
+        lineCap: 'round',
+        interactive: false
+      }).addTo(tacticalLayers.unitRoutes);
+      const line = L.polyline(latlngs, {
+        color,
+        weight: 4,
+        opacity: 0.95,
+        lineCap: 'round',
+        dashArray: '12 10',
+        className: 'unit-route',
+        interactive: false
+      }).addTo(tacticalLayers.unitRoutes);
+      const end = L.circleMarker(latlngs[latlngs.length - 1], {
+        radius: 7,
+        color,
+        weight: 2,
+        fillColor: color,
+        fillOpacity: 0.18,
+        className: 'unit-route-end',
+        interactive: false
+      }).addTo(tacticalLayers.unitRoutes);
+      tacticalUnitRoutes.set(unit.id, { halo, line, end });
+    }
+    rutasVisibles.add(unit.id);
+  }
+  for (const [id, entry] of tacticalUnitRoutes) {
+    if (!rutasVisibles.has(id)) {
+      tacticalLayers.unitRoutes.removeLayer(entry.halo);
+      tacticalLayers.unitRoutes.removeLayer(entry.line);
+      tacticalLayers.unitRoutes.removeLayer(entry.end);
+      tacticalUnitRoutes.delete(id);
+    }
+  }
+
   const counter = document.getElementById('map-counts');
   if (counter) counter.textContent = `${items.length} emergencias · ${filteredMapUnits().filter((u) => Number.isFinite(u.lat)).length} unidades`;
   const tag = document.getElementById('map-updated');
@@ -3307,7 +3374,7 @@ function renderMapView() {
         <div class="map-legend">
           ${Object.entries(DEPARTMENTS).map(([key, dept]) => `<span class="legend-item"><span class="legend-block" style="background:${DEPT_COLORS[key]}"></span>${escapeHtml(dept.label)}</span>`).join('')}
           <span class="legend-item"><span class="legend-block unit"></span>UNIDAD</span>
-          <span class="legend-item"><span class="legend-route"></span>RUTA DIJKSTRA</span>
+          <span class="legend-item"><span class="legend-route"></span>RUTA DE UNIDAD</span>
         </div>
         <p class="map-mode-note">Localidades y ejes viales reales de Datos Abiertos Bogot?. Las teselas de OpenStreetMap son opcionales: sin internet el mapa sigue mostrando zonas, vías y marcadores.</p>
       </section>
