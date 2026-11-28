@@ -103,7 +103,7 @@ BEGIN
     IF TG_OP <> 'DELETE' THEN
         v_despues := to_jsonb(NEW);
     END IF;
-    IF TG_TABLE_NAME IN ('atenciones', 'emergencia_departamentos') THEN
+    IF TG_TABLE_NAME = 'atenciones' THEN
         v_id := COALESCE(v_despues->>'emergencia_id', v_antes->>'emergencia_id');
     ELSE
         v_id := COALESCE(v_despues->>'id', v_antes->>'id',
@@ -129,10 +129,6 @@ BEGIN
         v_texto := v_texto || ' la encuesta ' || COALESCE(v_id, 'sin identificador');
     ELSIF TG_TABLE_NAME = 'atenciones' THEN
         v_texto := v_texto || ' la atención de la emergencia ' ||
-                   COALESCE(v_id, 'sin identificador') || ' en ' ||
-                   COALESCE(v_despues->>'departamento', v_antes->>'departamento', 'su departamento');
-    ELSIF TG_TABLE_NAME = 'emergencia_departamentos' THEN
-        v_texto := v_texto || ' el estado de la emergencia ' ||
                    COALESCE(v_id, 'sin identificador') || ' en ' ||
                    COALESCE(v_despues->>'departamento', v_antes->>'departamento', 'su departamento');
     ELSE
