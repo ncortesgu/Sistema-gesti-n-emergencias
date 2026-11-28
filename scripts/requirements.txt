@@ -1,0 +1,2 @@
+# Solo para regenerar config/mapa.json desde datos abiertos.
+pyproj>=3.6

@@ -1,7 +1,7 @@
 FROM debian:bookworm-slim AS compilacion
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends cmake g++ make ca-certificates \
+    && apt-get install -y --no-install-recommends cmake g++ make ca-certificates libpq-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
@@ -17,7 +17,7 @@ RUN cmake -B build -DCMAKE_BUILD_TYPE=Release \
 FROM debian:bookworm-slim
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libstdc++6 ca-certificates curl \
+    && apt-get install -y --no-install-recommends libstdc++6 libpq5 ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

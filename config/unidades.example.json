@@ -1,20 +1,169 @@
-﻿{
+{
   "unidades": [
     {
-      "id": "AMB-001",
-      "departamento": "ambulancia",
-      "x": 690,
-      "y": 380,
-      "efectividad": 1.0,
-      "velocidad": 45.0
+      "id": "BOM-01",
+      "departamento": "bomberos",
+      "x": 722,
+      "y": 645,
+      "lat": 4.600315,
+      "lng": -74.063915,
+      "zona": "santa_fe",
+      "efectividad": 0.65,
+      "velocidad": 38
     },
     {
-      "id": "BOM-001",
+      "id": "BOM-02",
       "departamento": "bomberos",
-      "x": 580,
-      "y": 260,
-      "efectividad": 1.0,
-      "velocidad": 40.0
+      "x": 538,
+      "y": 568,
+      "lat": 4.628594,
+      "lng": -74.10624,
+      "zona": "puente_aranda",
+      "efectividad": 0.81,
+      "velocidad": 38
+    },
+    {
+      "id": "BOM-03",
+      "departamento": "bomberos",
+      "x": 394,
+      "y": 750,
+      "lat": 4.561844,
+      "lng": -74.139304,
+      "zona": "ciudad_bolivar",
+      "efectividad": 0.92,
+      "velocidad": 42
+    },
+    {
+      "id": "BOM-04",
+      "departamento": "bomberos",
+      "x": 643,
+      "y": 379,
+      "lat": 4.697768,
+      "lng": -74.082083,
+      "zona": "suba",
+      "efectividad": 0.9,
+      "velocidad": 54
+    },
+    {
+      "id": "POL-01",
+      "departamento": "policia",
+      "x": 725,
+      "y": 624,
+      "lat": 4.608127,
+      "lng": -74.063144,
+      "zona": "santa_fe",
+      "efectividad": 0.76,
+      "velocidad": 54
+    },
+    {
+      "id": "POL-02",
+      "departamento": "policia",
+      "x": 426,
+      "y": 664,
+      "lat": 4.593365,
+      "lng": -74.132014,
+      "zona": "puente_aranda",
+      "efectividad": 0.73,
+      "velocidad": 54
+    },
+    {
+      "id": "POL-03",
+      "departamento": "policia",
+      "x": 724,
+      "y": 497,
+      "lat": 4.654493,
+      "lng": -74.06357,
+      "zona": "barrios_unidos",
+      "efectividad": 0.68,
+      "velocidad": 50
+    },
+    {
+      "id": "POL-04",
+      "departamento": "policia",
+      "x": 600,
+      "y": 548,
+      "lat": 4.636001,
+      "lng": -74.091989,
+      "zona": "teusaquillo",
+      "efectividad": 0.91,
+      "velocidad": 42
+    },
+    {
+      "id": "AMB-01",
+      "departamento": "ambulancia",
+      "x": 733,
+      "y": 478,
+      "lat": 4.661526,
+      "lng": -74.061494,
+      "zona": "barrios_unidos",
+      "efectividad": 0.91,
+      "velocidad": 50
+    },
+    {
+      "id": "AMB-02",
+      "departamento": "ambulancia",
+      "x": 724,
+      "y": 348,
+      "lat": 4.709396,
+      "lng": -74.063562,
+      "zona": "suba",
+      "efectividad": 0.88,
+      "velocidad": 38
+    },
+    {
+      "id": "AMB-03",
+      "departamento": "ambulancia",
+      "x": 606,
+      "y": 388,
+      "lat": 4.69449,
+      "lng": -74.090615,
+      "zona": "engativa",
+      "efectividad": 0.64,
+      "velocidad": 38
+    },
+    {
+      "id": "AMB-04",
+      "departamento": "ambulancia",
+      "x": 603,
+      "y": 576,
+      "lat": 4.625663,
+      "lng": -74.091253,
+      "zona": "teusaquillo",
+      "efectividad": 0.62,
+      "velocidad": 38
+    },
+    {
+      "id": "DC-01",
+      "departamento": "defensa_civil",
+      "x": 374,
+      "y": 721,
+      "lat": 4.572405,
+      "lng": -74.143994,
+      "zona": "ciudad_bolivar",
+      "efectividad": 0.92,
+      "velocidad": 46
+    },
+    {
+      "id": "DC-02",
+      "departamento": "defensa_civil",
+      "x": 602,
+      "y": 693,
+      "lat": 4.582844,
+      "lng": -74.091613,
+      "zona": "antonio_narino",
+      "efectividad": 0.69,
+      "velocidad": 38
+    },
+    {
+      "id": "DC-03",
+      "departamento": "defensa_civil",
+      "x": 623,
+      "y": 778,
+      "lat": 4.551609,
+      "lng": -74.086694,
+      "zona": "san_cristobal",
+      "efectividad": 0.75,
+      "velocidad": 54
     }
   ]
 }

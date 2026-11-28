@@ -26,3 +26,8 @@ audios/
 # Modelos descargados
 models/
 *.bin
+# Datos fuente descargados por scripts/generar_mapa_bogota.py
+scripts/data/
+
+# Logs de ejecución local
+*.log

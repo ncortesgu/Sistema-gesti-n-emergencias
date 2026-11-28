@@ -44,6 +44,24 @@ services:
       retries: 5
       start_period: 30s
 
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-sge}
+      POSTGRES_USER: ${POSTGRES_USER:-sge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sge}
+    ports:
+      - "${POSTGRES_PUERTO:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-sge} -d ${POSTGRES_DB:-sge}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
   core:
     build:
       context: .
@@ -52,10 +70,17 @@ services:
       CPP_API_PORT: "9000"
       UNIDADES_FILE: /app/config/unidades.json
       MAPA_FILE: /app/config/mapa.json
+      DATABASE_URL: postgresql://${POSTGRES_USER:-sge}:${POSTGRES_PASSWORD:-sge}@postgres:5432/${POSTGRES_DB:-sge}
+      SIMULACION_INICIAL: ${SIMULACION_INICIAL:-1}
+      UNIDADES_POR_DEPARTAMENTO: ${UNIDADES_POR_DEPARTAMENTO:-3}
+      EMERGENCIAS_INICIALES: ${EMERGENCIAS_INICIALES:-10}
     volumes:
       - ./config:/app/config
-    expose:
-      - "9000"
+    ports:
+      - "${CPP_API_PUERTO:-9000}:9000"
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9000/api/salud"]
       interval: 10s
@@ -116,3 +141,4 @@ services:
 volumes:
   whisper_modelos:
   hf_cache:
+  pgdata:

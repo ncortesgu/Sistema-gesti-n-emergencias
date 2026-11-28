@@ -6,17 +6,12 @@
  * ESTRUCTURAS DE DATOS USADAS EN ESTE ARCHIVO
  * =============================================
  *
- * 1. ARREGLO DINÁMICO (Array de JavaScript) — HISTORIAL DE CLASIFICACIONES
- *    `state.history` es un `Array` que crece con cada reporte clasificado y se recorta a
- *    `MAX_HISTORY` (50) entradas. Se persiste como JSON en `localStorage` bajo la clave
- *    `sge.historial.v1`.
- *    - Por qué: el historial es una colección heterogénea (texto, audio, severidad,
- *      departamentos, confianza) cuyo tamaño depende del uso; un arreglo dinámico permite
- *      agregar, editar y filtrar sin declarar un tamaño fijo, y `slice()` resuelve el
- *      recorte del máximo sin crear otra estructura.
- *    - Cómo: `addHistoryEntry` inserta al frente (`[draft, ...resto]`), `syncHistoryEntry`
- *      actualiza el elemento existente por índice, `deleteHistoryItem` lo filtra y
- *      `loadHistory`/`persistHistory` lo serializan a `localStorage`.
+ * 1. HISTORIAL → AUDITORÍA EN POSTGRESQL
+ *    El antiguo historial en `localStorage` se reemplazó por un registro de auditoría
+ *    append-only que vive en PostgreSQL y se consulta en `#/auditoria`. El panel solo
+ *    lee `/api/auditoria`; no guarda eventos localmente ni puede modificarlos.
+ *    - Cada fila trae actor, tipo, entidad, payload JSON completo y el hash encadenado
+ *      que calcula la base de datos.
  *
  * 2. COLAS CON PRIORIDAD (listas de la API) — COLAS OPERATIVAS POR DEPARTAMENTO
  *    Las colas de cada departamento NO viven en el navegador: el navegador las consume ya
@@ -30,16 +25,21 @@
  *
  * 3. COLA FIFO — COLA DE PROCESAMIENTO DE ENTRADA
  *    La cola de entrada del motor C++ (`std::queue<SolicitudEntrante>` en
- *    `ProcesadorEmergencias`) procesa los reportes en el orden en que se recibieron. El
- *    panel no la reimplementa: envía el reporte y consulta el estado ya clasificado.
+ *    `ProcesadorEmergencias`) procesa los reportes en el orden en que se recibieron.
  *
- * Ver `docs/ESTRUCTURAS_DATOS.md` para el porqué y el cómo de cada estructura.
+ * 4. ÁRBOL BINARIO DE BÚSQUEDA — ENCUESTAS DE SATISFACCIÓN (`#/encuestas`)
+ *    El ABB vive en el motor C++ y se consulta por `/api/encuestas`; el panel dibuja el
+ *    histograma, los extremos (mínimo/máximo) y permite insertar/eliminar/regenerar.
+ *
+ * 5. GRAFO VIAL + DIJKSTRA — MAPA REAL DE BOGOTÁ (`#/mapa`)
+ *    Leaflet dibuja las localidades y la red vial real. El motor C++ calcula la ruta de
+ *    la unidad con Dijkstra y el panel solo pinta la polilínea que devuelve la API.
+ *
+ * Ver `docs/ESTRUCTURAS_DATOS.md` y `docs/AUDITORIA.md` para el detalle.
  */
 
 const CONFIG_KEY = 'sge.config.v2';
-const HISTORY_KEY = 'sge.historial.v1';
 const DRAFT_KEY = 'sge.borrador.v1';
-const MAX_HISTORY = 50;
 const MAX_TEXT = 4000;
 const MIN_TEXT = 3;
 const MAX_RECORD_SECONDS = 120;
@@ -65,7 +65,20 @@ const DEFAULT_ENDPOINTS = {
   calentar: '/calentar',
   emergencias: '/api/emergencias',
   colas: '/api/colas',
-  unidades: '/api/unidades'
+  unidades: '/api/unidades',
+  mapa: '/api/mapa',
+  auditoria: '/api/auditoria',
+  auditoriaResumen: '/api/auditoria/resumen',
+  auditoriaCsv: '/api/auditoria/export.csv',
+  simulacionEstado: '/api/simulacion/estado',
+  simulacionPaso: '/api/simulacion/paso',
+  simulacionIniciar: '/api/simulacion/iniciar',
+  simulacionDetener: '/api/simulacion/detener',
+  flotaRegenerar: '/api/flota/regenerar',
+  inicializar: '/api/operaciones/inicializar',
+  encuestas: '/api/encuestas',
+  encuestasRango: '/api/encuestas/rango',
+  encuestasRegenerar: '/api/encuestas/regenerar'
 };
 
 const DEFAULT_CONFIG = {
@@ -124,7 +137,8 @@ const NAV_ITEMS = [
   { name: 'ingreso', hash: '#/ingreso', label: 'Ingreso', icon: 'plus' },
   { name: 'colas', hash: '#/colas', label: 'Colas', icon: 'queues' },
   { name: 'mapa', hash: '#/mapa', label: 'Mapa', icon: 'map' },
-  { name: 'historial', hash: '#/historial', label: 'Historial', icon: 'history' }
+  { name: 'encuestas', hash: '#/encuestas', label: 'Encuestas', icon: 'survey' },
+  { name: 'auditoria', hash: '#/auditoria', label: 'Auditoría', icon: 'history' }
 ];
 
 const ICONS = {
@@ -160,7 +174,8 @@ const ICONS = {
   text: '<path d="M2 3h12v2H2zM2 7h12v2H2zM2 11h8v2H2z" fill="currentColor"/>',
   audio: '<path d="M2 6h3l4-3v10L5 10H2zM11 5h2v2h1v2h-1v2h-2zM14 3h2v2h-2z" fill="currentColor"/>',
   external: '<path d="M9 1h6v6h-2V5l-5 5-2-2 5-5H9z" fill="currentColor"/><path d="M2 8h2v6h6v2H2z" fill="currentColor"/>',
-  wave: '<path d="M1 7h2v2H1zM4 4h2v8H4zM7 2h2v12H7zM10 4h2v8h-2zM13 7h2v2h-2z" fill="currentColor"/>'
+  wave: '<path d="M1 7h2v2H1zM4 4h2v8H4zM7 2h2v12H7zM10 4h2v8h-2zM13 7h2v2h-2z" fill="currentColor"/>',
+  survey: '<path d="M2 1h12v14H2z" fill="none" stroke="currentColor" stroke-width="2"/><path d="M4 10h2v3H4zM7 7h2v6H7zM10 4h2v9h-2z" fill="currentColor"/>'
 };
 
 const DATE_TIME = new Intl.DateTimeFormat('es-ES', {
@@ -185,7 +200,6 @@ class AppError extends Error {
 
 const state = {
   config: loadConfig(),
-  history: loadHistory(),
   draft: loadDraft(),
   health: {
     status: 'idle',
@@ -217,8 +231,9 @@ const state = {
     mode: 'texto',
     text: '',
     media: null,
-    x: '',
-    y: '',
+    lat: null,
+    lng: null,
+    zone: null,
     submitting: false,
     error: null,
     recording: false,
@@ -234,7 +249,40 @@ const state = {
     mapSeverity: 'todas',
     mapDept: 'todas'
   },
-  historyQuery: '',
+  mapData: {
+    status: 'idle',
+    data: null,
+    error: null,
+    updatedAt: null,
+    loading: false
+  },
+  audit: {
+    status: 'idle',
+    data: [],
+    total: 0,
+    summary: null,
+    error: null,
+    updatedAt: null,
+    loading: false,
+    filters: { tipo: '', entidad: '', entidadId: '', q: '' },
+    limit: 50,
+    offset: 0
+  },
+  surveys: {
+    status: 'idle',
+    data: null,
+    error: null,
+    loading: false,
+    range: null,
+    updatedAt: null
+  },
+  simulation: {
+    status: 'idle',
+    data: null,
+    error: null,
+    loading: false,
+    interval: 15
+  },
   lastAttended: null,
   attending: null,
   attendedOverrides: {}
@@ -247,6 +295,23 @@ let pollTimer = null;
 let activeRefresh = null;
 let recorderSession = null;
 let activeDialog = null;
+
+// --- Leaflet ---------------------------------------------------------------
+const BOGOTA_CENTER = [4.6483, -74.0833];
+const BOGOTA_ZOOM = 11;
+const DEPT_COLORS = {
+  bomberos: '#ff6b77',
+  policia: '#7ab8ff',
+  ambulancia: '#9be38b',
+  defensa_civil: '#e8c15b',
+  sin_asignar: '#9aa4b2'
+};
+let tacticalMap = null;
+let tacticalLayers = null;
+let intakeMap = null;
+let intakeMarker = null;
+let localitiesGeoJson = null;
+let localitiesPromise = null;
 
 function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -399,42 +464,6 @@ function persistConfig() {
     localStorage.setItem(CONFIG_KEY, JSON.stringify(state.config));
   } catch {
     toast('warn', 'Configuración no guardada', 'El navegador bloqueó el almacenamiento local.');
-  }
-}
-
-/**
- * Carga el HISTORIAL DE CLASIFICACIONES (arreglo dinámico en `localStorage`).
- *
- * @returns {Array<Object>} Arreglo con las últimas `MAX_HISTORY` clasificaciones; cada
- *   elemento es un objeto con `localId`, `texto`, `severidad`, `departamentos`, etc.
- *   Si el almacenamiento está bloqueado o corrupto devuelve un arreglo vacío.
- */
-function loadHistory() {
-  try {
-    const raw = localStorage.getItem(HISTORY_KEY);
-    const parsed = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isObject).slice(0, MAX_HISTORY).map((item) => ({
-      ...item,
-      localId: item.localId || uid('HIS'),
-      departamentos: Array.isArray(item.departamentos) ? item.departamentos.map(normalizeDepartmentToken).filter(Boolean) : []
-    }));
-  } catch {
-    return [];
-  }
-}
-
-/**
- * Guarda el HISTORIAL DE CLASIFICACIONES (arreglo dinámico) en `localStorage`.
- *
- * El arreglo se recorta con `slice(0, MAX_HISTORY)` antes de serializar para que el
- * almacenamiento local no crezca de forma indefinida.
- */
-function persistHistory() {
-  try {
-    localStorage.setItem(HISTORY_KEY, JSON.stringify(state.history.slice(0, MAX_HISTORY)));
-  } catch {
-    toast('warn', 'Historial no guardado', 'El almacenamiento local está lleno o bloqueado.');
   }
 }
 
@@ -611,6 +640,12 @@ function readinessFrom(value) {
   if (value === true) return { value: 'ok', text: 'OPERATIVO' };
   if (value === false) return { value: 'bad', text: 'NO DISPONIBLE' };
   if (isObject(value)) {
+    if (typeof value.conectada === 'boolean') {
+      return value.conectada ? { value: 'ok', text: 'CONECTADA' } : { value: 'bad', text: 'SIN CONEXIÓN' };
+    }
+    if (typeof value.activa === 'boolean') {
+      return value.activa ? { value: 'ok', text: 'SIMULANDO' } : { value: 'warn', text: 'DETENIDA' };
+    }
     const nestedStatus = normalizeKey(value.estado ?? value.status ?? value.health);
     if (value.ok === false || value.available === false || value.ready === false || value.healthy === false) return { value: 'bad', text: 'NO DISPONIBLE' };
     if (value.ok === true || value.available === true || value.ready === true || value.healthy === true) {
@@ -631,13 +666,16 @@ function readinessFrom(value) {
 
 function findCheck(keys) {
   const checks = state.health.data?.checks;
-  if (!isObject(checks)) return undefined;
-  const normalized = Object.entries(checks).map(([key, value]) => [normalizeKey(key), value]);
-  for (const key of keys) {
-    const direct = checks[key];
-    if (direct !== undefined) return direct;
-    const found = normalized.find(([name]) => name === normalizeKey(key));
-    if (found) return found[1];
+  const raw = isObject(state.health.data?.raw) ? state.health.data.raw : {};
+  const sources = [checks, raw].filter(isObject);
+  for (const source of sources) {
+    const normalized = Object.entries(source).map(([key, value]) => [normalizeKey(key), value]);
+    for (const key of keys) {
+      const direct = source[key];
+      if (direct !== undefined) return direct;
+      const found = normalized.find(([name]) => name === normalizeKey(key));
+      if (found) return found[1];
+    }
   }
   return undefined;
 }
@@ -767,7 +805,7 @@ function renderNav(activeName) {
 function navForRoute(route) {
   if (route.name === 'detalle') return 'colas';
   if (route.name === 'resultado') return 'ingreso';
-  if (['estado', 'ingreso', 'colas', 'mapa', 'historial', 'config'].includes(route.name)) return route.name;
+  if (['estado', 'ingreso', 'colas', 'mapa', 'encuestas', 'auditoria', 'config'].includes(route.name)) return route.name;
   return '';
 }
 
@@ -969,7 +1007,9 @@ function renderStatusView() {
           ${renderReadinessRow('Backend de clasificación', 'GET /salud · POST /clasificar', backendReadiness)}
           ${renderReadinessRow('Proveedor LLM', `Calentamiento con ${state.config.provider}`, providerReadiness)}
           ${renderReadinessRow('Procesamiento de audio', 'POST /procesar-audio', audioCheck)}
-          ${renderReadinessRow('Colas y mapa', '/api/colas · /api/unidades', queuesReadiness)}
+          ${renderReadinessRow('Colas y mapa', '/api/colas · /api/mapa', queuesReadiness)}
+          ${renderReadinessRow('Auditoría PostgreSQL', 'auditoria.eventos · triggers', readinessFrom(findCheck(['auditoria', 'auditoria_postgres', 'postgres'])))}
+          ${renderReadinessRow('Simulación', '/api/simulacion/estado', readinessFrom(findCheck(['simulacion', 'simulation'])))}
         </div>
         <p class="readiness-foot">La comprobación de clasificación se completa al enviar un reporte. Nunca se simula una clasificación real.</p>
       </aside>
@@ -1001,6 +1041,9 @@ function showView(html, fresh) {
     current.innerHTML = html;
   } else {
     viewRoot.innerHTML = `<div class="view">${html}</div>`;
+  }
+  if (activeRoute.name === 'ingreso') {
+    setTimeout(() => initIntakeMap(), 0);
   }
 }
 
@@ -1066,7 +1109,7 @@ function parseRoute() {
     if (!decoded[1]) return { name: 'desconocida', id: null };
     return { name: 'detalle', id: decoded[1] };
   }
-  if (['estado', 'ingreso', 'resultado', 'colas', 'mapa', 'historial', 'config'].includes(name)) {
+  if (['estado', 'ingreso', 'resultado', 'colas', 'mapa', 'encuestas', 'auditoria', 'config'].includes(name)) {
     return { name, id: null };
   }
   return { name: 'desconocida', id: decoded[0] || null };
@@ -1086,6 +1129,9 @@ async function handleRoute() {
       return;
     }
     if (route.name === 'ingreso') {
+      if (state.mapData.status === 'idle') await loadMapData();
+      if (token !== routeToken) return;
+      ensureLocalities();
       showView(renderIngresoView(), true);
       document.title = 'Ingreso // SGE';
       return;
@@ -1107,9 +1153,12 @@ async function handleRoute() {
       await routeDetail(route.id, token);
       return;
     }
-    if (route.name === 'historial') {
-      showView(renderHistorialView(), true);
-      document.title = 'Historial // SGE';
+    if (route.name === 'encuestas') {
+      await routeSurveys(token);
+      return;
+    }
+    if (route.name === 'auditoria') {
+      await routeAudit(token);
       return;
     }
     if (route.name === 'config') {
@@ -1288,45 +1337,140 @@ function confirmDialog(title, body, confirmLabel = 'Confirmar', danger = false) 
   return openDialog({ title, body, confirmLabel, danger });
 }
 
-function currentLocation() {
-  const rawX = String(state.intake.x ?? '').trim();
-  const rawY = String(state.intake.y ?? '').trim();
-  if (!rawX && !rawY) return { value: null, preview: null, error: null };
-  if (!rawX || !rawY) return { value: null, preview: null, error: 'Completa las dos coordenadas o deja ambas vacías.' };
-  const x = Number(rawX);
-  const y = Number(rawY);
-  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x > 1000 || y < 0 || y > 1000) {
-    return { value: null, preview: null, error: 'Las coordenadas X e Y deben ser enteros entre 0 y 1000.' };
+function pointInPolygon(lat, lng, polygon) {
+  if (!Array.isArray(polygon) || polygon.length < 3) return false;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [latI, lngI] = polygon[i];
+    const [latJ, lngJ] = polygon[j];
+    if ((latI > lat) !== (latJ > lat)) {
+      const cut = ((lngJ - lngI) * (lat - latI)) / (latJ - latI) + lngI;
+      if (lng < cut) inside = !inside;
+    }
   }
-  return { value: { x, y }, preview: { x, y }, error: null };
+  return inside;
+}
+
+function zoneForPoint(lat, lng) {
+  const zones = state.mapData.data?.zonas || [];
+  for (const zone of zones) {
+    if (pointInPolygon(lat, lng, zone.poligono)) return zone;
+  }
+  let closest = null;
+  let best = Infinity;
+  for (const zone of zones) {
+    const dLat = (zone.lat ?? 0) - lat;
+    const dLng = (zone.lng ?? 0) - lng;
+    const distance = dLat * dLat + dLng * dLng;
+    if (distance < best) {
+      best = distance;
+      closest = zone;
+    }
+  }
+  return closest;
+}
+
+function currentLocation() {
+  const lat = state.intake.lat;
+  const lng = state.intake.lng;
+  const hasLat = lat !== null && lat !== undefined && lat !== '';
+  const hasLng = lng !== null && lng !== undefined && lng !== '';
+  if (!hasLat && !hasLng) return { value: null, preview: null, error: null };
+  if (!hasLat || !hasLng) {
+    return { value: null, preview: null, error: 'Selecciona el punto completo en el mapa o deja la ubicación vacía.' };
+  }
+  const latitude = Number(lat);
+  const longitude = Number(lng);
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude) ||
+      latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) {
+    return { value: null, preview: null, error: 'La ubicación seleccionada no es válida.' };
+  }
+  return { value: { lat: latitude, lng: longitude }, preview: { lat: latitude, lng: longitude }, error: null };
 }
 
 function locationPreviewHtml() {
-  const location = currentLocation();
-  const point = location.preview;
-  const left = point ? point.x / 10 : 50;
-  const top = point ? point.y / 10 : 50;
-  return `<div class="location-preview" aria-hidden="true">
-      <span id="location-marker" class="location-marker${point ? '' : ' is-empty'}" style="left:${left}%;top:${top}%"></span>
-    </div>
-    <div class="location-caption">
-      <span id="location-x-text">X: ${point ? point.x : '—'}</span>
-      <span id="location-y-text">Y: ${point ? point.y : '—'}</span>
+  const point = currentLocation().preview;
+  const zone = point ? zoneForPoint(point.lat, point.lng) : null;
+  if (point) {
+    state.intake.zone = zone ? { id: zone.id, nombre: zone.nombre, departamentos: zone.departamentos } : null;
+  }
+  const deptos = zone?.departamentos?.length
+    ? zone.departamentos.map(departmentLabel).join(', ')
+    : 'Sin zona asignada';
+  return `<div class="location-caption" id="intake-location-caption">
+      <span>${point ? `${point.lat.toFixed(5)}, ${point.lng.toFixed(5)}` : 'Sin punto seleccionado'}</span>
+      <span>${point ? `Zona: ${escapeHtml(zone?.nombre || 'fuera del mapa')} · ${escapeHtml(deptos)}` : 'Haz clic en el mapa para ubicar la emergencia'}</span>
     </div>`;
 }
 
-function updateLocationPreview() {
-  const location = currentLocation();
-  const marker = document.getElementById('location-marker');
-  const xText = document.getElementById('location-x-text');
-  const yText = document.getElementById('location-y-text');
-  if (marker) {
-    marker.classList.toggle('is-empty', !location.preview);
-    marker.style.left = `${location.preview ? location.preview.x / 10 : 50}%`;
-    marker.style.top = `${location.preview ? location.preview.y / 10 : 50}%`;
+function updateIntakeLocationCaption() {
+  const caption = document.getElementById('intake-location-caption');
+  if (caption) caption.outerHTML = locationPreviewHtml();
+}
+
+function initIntakeMap() {
+  const container = document.getElementById('intake-map');
+  if (!container) return;
+  if (!window.L) {
+    container.innerHTML = '<div class="map-fallback">Leaflet no está disponible: revisa vendor/leaflet.</div>';
+    return;
   }
-  if (xText) xText.textContent = `X: ${location.preview ? location.preview.x : '—'}`;
-  if (yText) yText.textContent = `Y: ${location.preview ? location.preview.y : '—'}`;
+  if (intakeMap) {
+    intakeMap.remove();
+    intakeMap = null;
+    intakeMarker = null;
+  }
+  const point = currentLocation().preview;
+  intakeMap = L.map(container, {
+    center: point ? [point.lat, point.lng] : BOGOTA_CENTER,
+    zoom: point ? 14 : BOGOTA_ZOOM,
+    zoomControl: true,
+    attributionControl: true
+  });
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap · datos abiertos Bogotá'
+  }).addTo(intakeMap);
+  if (localitiesGeoJson) {
+    L.geoJSON(localitiesGeoJson, {
+      style: (feature) => {
+        const zone = zoneForName(feature.properties?.nombre);
+        const color = DEPT_COLORS[zone?.departamentos?.[0]] || DEPT_COLORS.sin_asignar;
+        return { color, weight: 1, fillColor: color, fillOpacity: 0.07 };
+      },
+      interactive: false
+    }).addTo(intakeMap);
+  }
+  if (point) {
+    intakeMarker = L.marker([point.lat, point.lng], { draggable: true }).addTo(intakeMap);
+    intakeMarker.on('dragend', () => {
+      const position = intakeMarker.getLatLng();
+      selectIntakePoint(position.lat, position.lng);
+    });
+  }
+  intakeMap.on('click', (event) => {
+    selectIntakePoint(event.latlng.lat, event.latlng.lng);
+  });
+  setTimeout(() => intakeMap && intakeMap.invalidateSize(), 120);
+}
+
+function selectIntakePoint(lat, lng) {
+  state.intake.lat = Number(lat.toFixed(6));
+  state.intake.lng = Number(lng.toFixed(6));
+  const zone = zoneForPoint(state.intake.lat, state.intake.lng);
+  state.intake.zone = zone ? { id: zone.id, nombre: zone.nombre, departamentos: zone.departamentos } : null;
+  if (intakeMap) {
+    if (!intakeMarker) {
+      intakeMarker = L.marker([state.intake.lat, state.intake.lng], { draggable: true }).addTo(intakeMap);
+      intakeMarker.on('dragend', () => {
+        const position = intakeMarker.getLatLng();
+        selectIntakePoint(position.lat, position.lng);
+      });
+    } else {
+      intakeMarker.setLatLng([state.intake.lat, state.intake.lng]);
+    }
+  }
+  updateIntakeLocationCaption();
 }
 
 function intakeMediaCard() {
@@ -1416,7 +1560,7 @@ function renderIngresoView() {
   const location = currentLocation();
   const locationNote = location.error
     ? `<div class="field-error">${escapeHtml(location.error)}</div>`
-    : `<p class="provider-note">Opcional. Las coordenadas son enteras, de 0 a 1000, y viajan junto al reporte cuando ambas están completas.</p>`;
+    : `<p class="provider-note">Opcional. Haz clic en el mapa real de Bogotá para ubicar la emergencia; la zona y sus departamentos se asignan automáticamente.</p>`;
   return `<section aria-labelledby="intake-title">
     <div class="page-head">
       <div class="page-head-main">
@@ -1425,7 +1569,7 @@ function renderIngresoView() {
         <p class="lead">Registra la emergencia en texto, audio o voz. Revisa el resultado antes de enviarlo a las colas de atención.</p>
       </div>
       <div class="page-head-actions">
-        <a class="btn btn-secondary" href="#/historial">${icon('history')}Historial</a>
+        <a class="btn btn-secondary" href="#/auditoria">${icon('history')}Auditoría</a>
         <a class="btn btn-ghost" href="#/estado">${icon('pulse')}Estado</a>
       </div>
     </div>
@@ -1451,19 +1595,10 @@ function renderIngresoView() {
           <div class="panel-head">
             <div>
               <h2 id="location-title" class="panel-title">${icon('location')}Ubicación</h2>
-              <span class="panel-kicker">Opcional · X / Y</span>
+              <span class="panel-kicker">Opcional · mapa real</span>
             </div>
           </div>
-          <div class="form-grid">
-            <label class="field">
-              <span class="field-label">Coordenada X</span>
-              <input class="input" type="number" min="0" max="1000" step="1" inputmode="numeric" data-field="loc-x" value="${escapeHtml(state.intake.x)}" placeholder="0–1000">
-            </label>
-            <label class="field">
-              <span class="field-label">Coordenada Y</span>
-              <input class="input" type="number" min="0" max="1000" step="1" inputmode="numeric" data-field="loc-y" value="${escapeHtml(state.intake.y)}" placeholder="0–1000">
-            </label>
-          </div>
+          <div id="intake-map" class="intake-map" role="application" aria-label="Mapa de Bogotá para seleccionar la ubicación de la emergencia"></div>
           ${locationPreviewHtml()}
           ${locationNote}
         </section>
@@ -1745,6 +1880,9 @@ function normalizeClassification(payload, fallbackText, origin, coordinates) {
     origen: origin,
     x: coordinates?.x ?? null,
     y: coordinates?.y ?? null,
+    lat: coordinates?.lat ?? null,
+    lng: coordinates?.lng ?? null,
+    zona: state.intake.zone?.id || null,
     enqueued: null,
     raw: payload
   };
@@ -1762,11 +1900,8 @@ function payloadHasSeverity(payload) {
 }
 
 function classifyTextRequest(text, coordinates, origin = 'texto') {
+  // El clasificador solo recibe texto; la ubicación viaja al motor al encolar.
   const body = { texto: text };
-  if (coordinates) {
-    body.x = coordinates.x;
-    body.y = coordinates.y;
-  }
   return apiRequest(endpointFor('clasificar'), {
     method: 'POST',
     body,
@@ -1777,10 +1912,6 @@ function classifyTextRequest(text, coordinates, origin = 'texto') {
 function requestAudioClassification(media, coordinates, origin) {
   const form = new FormData();
   form.append('archivo', media.blob, media.name || 'audio');
-  if (coordinates) {
-    form.append('x', String(coordinates.x));
-    form.append('y', String(coordinates.y));
-  }
   return apiRequest(endpointFor('audio'), {
     method: 'POST',
     body: form,
@@ -1795,40 +1926,15 @@ function resetIntake() {
     mode: 'texto',
     text: '',
     media: null,
-    x: '',
-    y: '',
+    lat: null,
+    lng: null,
+    zone: null,
     submitting: false,
     error: null,
     recording: false,
     recordStarting: false,
     recordSeconds: 0
   };
-}
-
-/**
- * Inserta una clasificación en el HISTORIAL (arreglo dinámico).
- *
- * La entrada nueva se coloca al frente y el arreglo se recorta a `MAX_HISTORY` entradas.
- * Si el reporte ya estaba en el historial (mismo `localId`), se replaces en vez de
- * duplicarlo.
- *
- * @param {Object} draft Clasificación normalizada que se guardará.
- */
-function addHistoryEntry(draft) {
-  state.history = [draft, ...state.history.filter((item) => item.localId !== draft.localId)].slice(0, MAX_HISTORY);
-  persistHistory();
-}
-
-/**
- * Actualiza una entrada existente del HISTORIAL (arreglo dinámico) sin duplicarla.
- *
- * @param {Object} draft Clasificación ya modificada (por ejemplo, con el ID del backend).
- */
-function syncHistoryEntry(draft) {
-  const index = state.history.findIndex((item) => item.localId === draft.localId);
-  if (index === -1) return;
-  state.history[index] = { ...state.history[index], enqueued: draft.enqueued };
-  persistHistory();
 }
 
 async function submitIntake() {
@@ -1886,7 +1992,6 @@ async function submitIntake() {
     }
     state.draft = draft;
     persistDraft();
-    addHistoryEntry(draft);
     state.enqueue = { loading: false, error: null };
     try {
       await enqueueDraft();
@@ -1939,10 +2044,10 @@ function renderResultadoView() {
       <div class="state-panel">
         ${icon('spark')}
         <h2>NO HAY UNA CLASIFICACIÓN RECIENTE</h2>
-        <p>Inicia un nuevo reporte o recupera una clasificación guardada en el historial local.</p>
+        <p>Inicia un nuevo reporte. Todas las acciones quedan registradas en la auditoría de PostgreSQL.</p>
         <div class="state-actions">
           <a class="btn btn-primary" href="#/ingreso">${icon('plus')}Nuevo reporte</a>
-          <a class="btn btn-secondary" href="#/historial">${icon('history')}Abrir historial</a>
+          <a class="btn btn-secondary" href="#/auditoria">${icon('history')}Abrir auditoría</a>
         </div>
       </div>
     </section>`;
@@ -1956,7 +2061,10 @@ function renderResultadoView() {
   const original = String(draft.texto || '').trim();
   const transcript = String(draft.transcripcion || '').trim();
   const enqueued = draft.enqueued;
-  const coordinates = Number.isInteger(draft.x) && Number.isInteger(draft.y) ? `${draft.x} · ${draft.y}` : 'Sin ubicación';
+  const hasLocation = Number.isFinite(draft.lat) && Number.isFinite(draft.lng);
+  const coordinates = hasLocation
+    ? `${Number(draft.lat).toFixed(5)}, ${Number(draft.lng).toFixed(5)}${draft.zona ? ` · ${draft.zona.replace(/_/g, ' ')}` : ''}`
+    : Number.isInteger(draft.x) && Number.isInteger(draft.y) ? `${draft.x} · ${draft.y}` : 'Sin ubicación';
   const enqueueError = state.enqueue.error
     ? `<div class="feedback" role="alert"><strong>No se pudo encolar</strong>${escapeHtml(state.enqueue.error)}</div>`
     : '';
@@ -1968,7 +2076,7 @@ function renderResultadoView() {
       </div>
       <div class="action-row">
         <a class="btn btn-primary" href="#/colas">${icon('queues')}Ver cola</a>
-        ${draft.x !== null && draft.y !== null ? '<a class="btn btn-secondary" href="#/mapa">' + icon('map') + 'Ver mapa</a>' : ''}
+        ${hasLocation || (Number.isInteger(draft.x) && Number.isInteger(draft.y)) ? '<a class="btn btn-secondary" href="#/mapa">' + icon('map') + 'Ver mapa</a>' : ''}
       </div>`
     : `<p class="panel-sub">Al encolar, el reporte se enviará a ${departments.length > 1 ? 'las colas de ' + departments.map(departmentLabel).join(' y ') : 'la cola de ' + departmentLabel(departments[0])}.</p>
       <div class="chip-row">${departments.map(deptChip).join('')}</div>
@@ -2053,13 +2161,13 @@ function renderResultadoView() {
           <div class="panel-head">
             <div>
               <h2 class="panel-title">${icon('gear')}Acciones</h2>
-              <span class="panel-kicker">Sin perder el historial</span>
+              <span class="panel-kicker">Todo queda auditado</span>
             </div>
           </div>
           <div class="result-actions">
             <button type="button" class="btn btn-secondary btn-block" data-action="result-reuse">${icon('refresh')}Corregir y reclasificar</button>
             <button type="button" class="btn btn-ghost btn-block" data-action="result-new">${icon('plus')}Nuevo reporte</button>
-            <a class="btn btn-ghost btn-block" href="#/historial">${icon('history')}Abrir historial</a>
+            <a class="btn btn-ghost btn-block" href="#/auditoria">${icon('history')}Abrir auditoría</a>
           </div>
           <p class="provider-note">La clasificación y el encolado usan los servicios reales del motor C++.</p>
         </section>
@@ -2092,7 +2200,12 @@ function buildEnqueuePayload(draft) {
     modelo: draft.modelo || '',
     fecha: draft.fecha
   };
-  if (Number.isInteger(draft.x) && Number.isInteger(draft.y)) {
+  if (Number.isFinite(draft.lat) && Number.isFinite(draft.lng)) {
+    body.lat = draft.lat;
+    body.lng = draft.lng;
+    body.zona = draft.zona || null;
+    body.ubicacion = { lat: draft.lat, lng: draft.lng };
+  } else if (Number.isInteger(draft.x) && Number.isInteger(draft.y)) {
     body.x = draft.x;
     body.y = draft.y;
     body.ubicacion = { x: draft.x, y: draft.y };
@@ -2127,7 +2240,6 @@ async function enqueueDraft() {
       at: new Date().toISOString()
     };
     persistDraft();
-    syncHistoryEntry(state.draft);
     state.enqueue.loading = false;
     state.enqueue.error = null;
     if (activeRoute.name === 'resultado') repaint(renderResultadoView(), false);
@@ -2180,8 +2292,8 @@ function editDraftInIntake() {
   resetIntake();
   state.intake.mode = 'texto';
   state.intake.text = draft.texto || draft.transcripcion || '';
-  state.intake.x = Number.isInteger(draft.x) ? String(draft.x) : '';
-  state.intake.y = Number.isInteger(draft.y) ? String(draft.y) : '';
+  state.intake.lat = Number.isFinite(draft.lat) ? draft.lat : null;
+  state.intake.lng = Number.isFinite(draft.lng) ? draft.lng : null;
   navigate('#/ingreso');
 }
 
@@ -2190,24 +2302,6 @@ function startNewReport() {
   persistDraft();
   state.enqueue = { loading: false, error: null };
   resetIntake();
-  navigate('#/ingreso');
-}
-
-function restoreDraft(item) {
-  if (!item) return;
-  state.draft = { ...item, localId: item.localId || uid('HIS') };
-  state.enqueue = { loading: false, error: null };
-  persistDraft();
-  navigate('#/resultado');
-}
-
-function historyItemToIntake(item) {
-  if (!item) return;
-  resetIntake();
-  state.intake.mode = 'texto';
-  state.intake.text = item.texto || item.transcripcion || '';
-  state.intake.x = Number.isInteger(item.x) ? String(item.x) : '';
-  state.intake.y = Number.isInteger(item.y) ? String(item.y) : '';
   navigate('#/ingreso');
 }
 
@@ -2259,6 +2353,12 @@ function parseAttendances(raw, departments, hint) {
   return result;
 }
 
+function normalizeLatLng(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
 function extractCoordinates(objects) {
   const source = pickValue(objects, ['ubicacion', 'coordenadas', 'coords', 'location', 'position']);
   let x = null;
@@ -2272,7 +2372,9 @@ function extractCoordinates(objects) {
   }
   if (x === null) x = normalizeCoordinate(pickValue(objects, ['x', 'coord_x', 'coordenada_x', 'pos_x']));
   if (y === null) y = normalizeCoordinate(pickValue(objects, ['y', 'coord_y', 'coordenada_y', 'pos_y']));
-  return x !== null && y !== null ? { x, y } : { x: null, y: null };
+  const lat = normalizeLatLng(pickValue(objects, ['lat', 'latitud', 'latitude']));
+  const lng = normalizeLatLng(pickValue(objects, ['lng', 'lon', 'longitud', 'longitude']));
+  return { x, y, lat: lat !== null && lng !== null ? lat : null, lng: lat !== null && lng !== null ? lng : null };
 }
 
 function normalizeQueueItem(raw, hint) {
@@ -2308,6 +2410,14 @@ function normalizeQueueItem(raw, hint) {
     origen: stringValue(pickValue(objects, ['origen', 'origin', 'source'])) || 'texto',
     x: coordinates.x,
     y: coordinates.y,
+    lat: coordinates.lat,
+    lng: coordinates.lng,
+    zona: stringValue(pickValue(objects, ['zona', 'localidad', 'zona_id'])) || null,
+    zona_nombre: stringValue(pickValue(objects, ['zona_nombre', 'localidad_nombre'])) || null,
+    departamento_zona: stringValue(pickValue(objects, ['departamento_zona'])) || null,
+    simulada: Boolean(pickValue(objects, ['simulada', 'simulado'])) || stringValue(pickValue(objects, ['origen'])) === 'simulacion',
+    ruta: isObject(raw.ruta) ? raw.ruta : null,
+    eta_min: firstNumber(pickValue(objects, ['eta_min', 'eta', 'minutos_llegada'])),
     atenciones: parseAttendances(raw, departments, hint),
     unidad: unit || null,
     raw
@@ -2332,6 +2442,16 @@ function mergeQueueItems(map, item) {
     existing.x = item.x;
     existing.y = item.y;
   }
+  if (existing.lat === null && item.lat !== null) {
+    existing.lat = item.lat;
+    existing.lng = item.lng;
+  }
+  existing.zona = existing.zona || item.zona;
+  existing.zona_nombre = existing.zona_nombre || item.zona_nombre;
+  existing.departamento_zona = existing.departamento_zona || item.departamento_zona;
+  existing.ruta = existing.ruta || item.ruta;
+  existing.eta_min = existing.eta_min ?? item.eta_min;
+  existing.simulada = existing.simulada || item.simulada;
   if ((item.severidad || 99) < (existing.severidad || 99)) {
     existing.severidad = item.severidad;
     existing.fecha = item.fecha;
@@ -2418,6 +2538,12 @@ function normalizeUnit(raw) {
     disponible: availableValue === false ? false : !/no disponible|fuera de servicio|ocupad|inactivo/i.test(status),
     x: coordinates.x,
     y: coordinates.y,
+    lat: coordinates.lat,
+    lng: coordinates.lng,
+    zona: stringValue(pickValue(objects, ['zona', 'localidad', 'zona_id'])) || null,
+    zona_nombre: stringValue(pickValue(objects, ['zona_nombre', 'localidad_nombre'])) || null,
+    efectividad: firstNumber(pickValue(objects, ['efectividad', 'effectiveness'])),
+    velocidad: firstNumber(pickValue(objects, ['velocidad', 'speed'])),
     raw
   };
 }
@@ -2621,7 +2747,9 @@ function queueRowHtml(item, index) {
   const attendedDepartments = (item.departamentos || []).filter((department) => isAttended(item, department));
   const currentAttending = state.attending?.id === item.id;
   const confidence = typeof item.confianza === 'number' ? Math.round(item.confianza * 100) : null;
-  const coordinates = Number.isInteger(item.x) && Number.isInteger(item.y) ? `X ${item.x} · Y ${item.y}` : 'Sin ubicación';
+  const coordinates = Number.isFinite(item.lat)
+    ? `${Number(item.lat).toFixed(4)}, ${Number(item.lng).toFixed(4)} · ${item.zona_nombre || 'Bogotá'}`
+    : Number.isInteger(item.x) && Number.isInteger(item.y) ? `X ${item.x} · Y ${item.y}` : 'Sin ubicación';
   return `<article class="queue-row">
     <div class="queue-pos"><strong>${String(index + 1).padStart(2, '0')}</strong><span>PRIOR</span></div>
     <div class="queue-main">
@@ -2798,99 +2926,284 @@ function filteredMapUnits() {
   return state.units.data.filter((unit) => department === 'todas' || unit.departamento === department);
 }
 
-function mapMarkerHtml(item) {
-  const short = item.departamentos.length > 1 ? 'MULTI' : departmentShort(item.departamentos[0]);
-  const confidence = typeof item.confianza === 'number' ? item.confianza : 1;
-  const left = clamp(item.x, 0, 1000) / 10;
-  const top = clamp(item.y, 0, 1000) / 10;
-  return `<button type="button" class="map-marker sev-${item.severidad || 5}${confidence < 0.6 ? ' is-review' : ''}" data-action="map-open" data-id="${escapeHtml(item.id)}" style="left:${left.toFixed(2)}%;top:${top.toFixed(2)}%" title="${escapeHtml(`${item.id} · X ${item.x} · Y ${item.y}`)}" aria-label="${escapeHtml(`Abrir ${item.id}, severidad ${item.severidad || 'sin nivel'}, X ${item.x}, Y ${item.y}`)}">
-      <span class="marker-sev">${item.severidad || '?'}</span>
-      <span class="marker-dept">${escapeHtml(short)}</span>
-    </button>`;
+function zoneForName(name) {
+  const key = normalizeKey(name);
+  return (state.mapData.data?.zonas || []).find((zone) => normalizeKey(zone.nombre) === key || normalizeKey(zone.id) === key) || null;
 }
 
-function unitMarkerHtml(unit) {
-  const left = clamp(unit.x, 0, 1000) / 10;
-  const top = clamp(unit.y, 0, 1000) / 10;
-  return `<button type="button" class="unit-marker" data-action="unit-info" data-id="${escapeHtml(unit.id)}" style="left:${left.toFixed(2)}%;top:${top.toFixed(2)}%" title="${escapeHtml(`${unit.nombre} · ${unit.estado}`)}" aria-label="${escapeHtml(`Unidad ${unit.nombre}, ${departmentLabel(unit.departamento)}, ${unit.estado}`)}">${escapeHtml(unit.id.slice(0, 6))}</button>`;
+function ensureLocalities() {
+  if (localitiesGeoJson) return Promise.resolve(localitiesGeoJson);
+  if (localitiesPromise) return localitiesPromise;
+  localitiesPromise = fetch('data/bogota-localidades.geojson', { cache: 'force-cache' })
+    .then((response) => (response.ok ? response.json() : null))
+    .then((data) => {
+      localitiesGeoJson = data;
+      if (intakeMap) initIntakeMap();
+      if (tacticalMap) drawMapBaseLayers();
+      return data;
+    })
+    .catch(() => null);
+  return localitiesPromise;
+}
+
+async function loadMapData(options = {}) {
+  if (state.mapData.loading) return false;
+  const silent = Boolean(options.silent);
+  state.mapData.loading = true;
+  state.mapData.error = null;
+  if (!silent) state.mapData.status = 'loading';
+  try {
+    const payload = await apiRequest(endpointFor('mapa'), { timeout: 45000 });
+    state.mapData = {
+      status: 'ready',
+      data: payload,
+      error: null,
+      updatedAt: Date.now(),
+      loading: false
+    };
+    if (tacticalMap) drawMapBaseLayers();
+    return true;
+  } catch (error) {
+    state.mapData = {
+      status: state.mapData.data ? 'ready' : 'error',
+      data: state.mapData.data,
+      error: readableError(error),
+      updatedAt: state.mapData.updatedAt,
+      loading: false
+    };
+    if (!silent) toast('error', 'No se pudo cargar el mapa', state.mapData.error);
+    return false;
+  }
+}
+
+async function loadSimulationState(options = {}) {
+  try {
+    const payload = await apiRequest(endpointFor('simulacionEstado'), { timeout: 15000 });
+    state.simulation = {
+      status: 'ready',
+      data: payload,
+      error: null,
+      loading: Boolean(options.loading),
+      interval: payload?.intervalo_seg || state.simulation.interval
+    };
+    return true;
+  } catch (error) {
+    state.simulation = {
+      ...state.simulation,
+      status: state.simulation.data ? 'ready' : 'error',
+      error: readableError(error),
+      loading: false
+    };
+    return false;
+  }
+}
+
+function tileLayer() {
+  return L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '&copy; OpenStreetMap · Localidades y ejes viales: Datos Abiertos Bogot?'
+  });
+}
+
+function emergencyIcon(item) {
+  const short = item.departamentos.length > 1 ? 'MULTI' : departmentShort(item.departamentos[0]);
+  return L.divIcon({
+    className: 'sge-map-icon',
+    html: `<div class="map-marker sev-${item.severidad || 5}${item.simulada ? ' is-simulated' : ''}"><span class="marker-sev">${item.severidad || '?'}</span><span class="marker-dept">${escapeHtml(short)}</span></div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+    popupAnchor: [0, -14]
+  });
+}
+
+function unitIcon(unit) {
+  return L.divIcon({
+    className: 'sge-map-icon',
+    html: `<div class="unit-marker${unit.disponible ? '' : ' is-busy'}" title="${escapeHtml(unit.nombre)}">${escapeHtml(unit.id.slice(0, 6))}</div>`,
+    iconSize: [30, 20],
+    iconAnchor: [15, 10],
+    popupAnchor: [0, -10]
+  });
+}
+
+function emergencyPopup(item) {
+  const zone = item.zona_nombre || (item.zona ? item.zona.replace(/_/g, ' ') : 'Sin zona');
+  const route = item.ruta?.distancia_km ? `<br><span class="mono">${Number(item.ruta.distancia_km).toFixed(2)} km · ETA ${Number(item.eta_min || 0).toFixed(0)} min</span>` : '';
+  return `<div class="map-popup">
+    <strong>${escapeHtml(item.id)}</strong>
+    <span>${escapeHtml(truncate(item.texto || 'Sin descripción', 150))}</span>
+    <span>${escapeHtml(zone)} · SEV ${item.severidad || '?'}${item.simulada ? ' · simulación' : ''}</span>
+    ${route}
+    <a href="#/detalle/${encodeURIComponent(item.id)}">Abrir detalle</a>
+  </div>`;
+}
+
+function unitPopup(unit) {
+  return `<div class="map-popup">
+    <strong>${escapeHtml(unit.nombre)}</strong>
+    <span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.estado)}</span>
+    <span>${escapeHtml(unit.zona_nombre || 'Sin zona')} · ${unit.lat !== null ? `${Number(unit.lat).toFixed(4)}, ${Number(unit.lng).toFixed(4)}` : 'Sin GPS'}</span>
+  </div>`;
+}
+
+function drawMapBaseLayers() {
+  if (!tacticalMap || !tacticalLayers) return;
+  tacticalLayers.roads.clearLayers();
+  tacticalLayers.zones.clearLayers();
+  const data = state.mapData.data;
+  if (!data) return;
+  const nodes = data.nodos || [];
+  for (const edge of data.aristas || []) {
+    const a = nodes[edge.a];
+    const b = nodes[edge.b];
+    if (!a || !b) continue;
+    L.polyline([[a.lat, a.lng], [b.lat, b.lng]], {
+      color: edge.enlace ? '#3a2f22' : '#24303c',
+      weight: edge.enlace ? 1 : 1.2,
+      opacity: 0.65,
+      interactive: false
+    }).addTo(tacticalLayers.roads);
+  }
+  if (localitiesGeoJson) {
+    L.geoJSON(localitiesGeoJson, {
+      style: (feature) => {
+        const zone = zoneForName(feature.properties?.nombre);
+        const color = DEPT_COLORS[zone?.departamentos?.[0]] || DEPT_COLORS.sin_asignar;
+        return { color, weight: 1.2, opacity: 0.5, fillColor: color, fillOpacity: 0.06 };
+      },
+      onEachFeature: (feature, layer) => {
+        const zone = zoneForName(feature.properties?.nombre);
+        layer.bindTooltip(`${feature.properties?.nombre || 'Localidad'}${zone?.departamentos?.length ? ` ? ${zone.departamentos.map(departmentLabel).join(', ')}` : ''}`, { sticky: true });
+      }
+    }).addTo(tacticalLayers.zones);
+  } else {
+    for (const zone of data.zonas || []) {
+      const color = DEPT_COLORS[zone.departamentos?.[0]] || DEPT_COLORS.sin_asignar;
+      L.polygon((zone.poligono || []).map(([lat, lng]) => [lat, lng]), {
+        color, weight: 1.2, opacity: 0.5, fillColor: color, fillOpacity: 0.06
+      }).bindTooltip(`${zone.nombre} · ${zone.departamentos.map(departmentLabel).join(', ')}`).addTo(tacticalLayers.zones);
+    }
+  }
+}
+
+function ensureTacticalMap() {
+  const container = document.getElementById('tactical-map');
+  if (!container) return;
+  if (!window.L) {
+    container.innerHTML = '<div class="map-fallback">Leaflet no está disponible. Revisa vendor/leaflet/leaflet.js.</div>';
+    return;
+  }
+  if (tacticalMap) {
+    tacticalMap.remove();
+    tacticalMap = null;
+    tacticalLayers = null;
+  }
+  tacticalMap = L.map(container, {
+    center: BOGOTA_CENTER,
+    zoom: BOGOTA_ZOOM,
+    zoomControl: true,
+    attributionControl: true
+  });
+  tileLayer().addTo(tacticalMap);
+  tacticalLayers = {
+    roads: L.layerGroup().addTo(tacticalMap),
+    zones: L.layerGroup().addTo(tacticalMap),
+    routes: L.layerGroup().addTo(tacticalMap),
+    units: L.layerGroup().addTo(tacticalMap),
+    emergencies: L.layerGroup().addTo(tacticalMap)
+  };
+  if (state.mapData.data?.bbox) {
+    const { norte, sur, oeste, este } = state.mapData.data.bbox;
+    tacticalMap.fitBounds([[sur, oeste], [norte, este]], { padding: [16, 16] });
+  }
+  drawMapBaseLayers();
+  refreshTacticalLayers();
+  setTimeout(() => tacticalMap && tacticalMap.invalidateSize(), 120);
+}
+
+function refreshTacticalLayers() {
+  if (!tacticalMap || !tacticalLayers) return;
+  tacticalLayers.emergencies.clearLayers();
+  tacticalLayers.units.clearLayers();
+  tacticalLayers.routes.clearLayers();
+  const items = filteredMapEmergencyItems().filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+  for (const item of items) {
+    L.marker([item.lat, item.lng], { icon: emergencyIcon(item), title: `${item.id} · SEV ${item.severidad}` })
+      .bindPopup(emergencyPopup(item))
+      .addTo(tacticalLayers.emergencies);
+    if (item.ruta?.puntos?.length > 1) {
+      L.polyline(item.ruta.puntos.map(([lat, lng]) => [lat, lng]), {
+        color: item.severidad === 1 ? '#ff6b77' : '#e8c15b',
+        weight: 2.5,
+        opacity: 0.85,
+        dashArray: '7 5',
+        interactive: false
+      }).addTo(tacticalLayers.routes);
+    }
+  }
+  for (const unit of filteredMapUnits().filter((unit) => Number.isFinite(unit.lat) && Number.isFinite(unit.lng))) {
+    L.marker([unit.lat, unit.lng], { icon: unitIcon(unit), title: unit.nombre })
+      .bindPopup(unitPopup(unit))
+      .addTo(tacticalLayers.units);
+  }
+  const counter = document.getElementById('map-counts');
+  if (counter) counter.textContent = `${items.length} emergencias · ${filteredMapUnits().filter((u) => Number.isFinite(u.lat)).length} unidades`;
+  const tag = document.getElementById('map-updated');
+  if (tag) tag.textContent = state.queues.updatedAt ? `ACT. ${timeAgo(state.queues.updatedAt)}` : 'SIN SYNC';
+}
+
+function unitRowHtml(unit) {
+  return `<div class="unit-row">
+    <div><strong>${escapeHtml(unit.nombre)}</strong><span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.zona_nombre || 'Sin zona')} · ${escapeHtml(unit.estado)}</span></div>
+    <span class="badge ${unit.disponible ? 'badge-success' : 'badge-muted'}">${unit.disponible ? 'DISPONIBLE' : 'EN SERVICIO'}</span>
+  </div>`;
+}
+
+function updateMapSide() {
+  const list = document.getElementById('map-units-list');
+  if (list) {
+    list.innerHTML = state.units.data.length
+      ? state.units.data.map(unitRowHtml).join('')
+      : `<div class="empty-inline">${state.units.loading ? 'Cargando unidades?' : state.units.error ? 'No se pudieron cargar las unidades.' : 'No hay unidades informadas.'}</div>`;
+  }
+  const status = document.getElementById('sim-status');
+  if (status) {
+    const sim = state.simulation.data;
+    status.innerHTML = sim
+      ? `<strong class="${sim.activa ? 'text-ok' : 'text-muted'}">${sim.activa ? 'SIMULANDO' : 'DETENIDA'}</strong> · ${sim.generadas || 0} generadas · ${sim.emergencias || 0} en sistema · ${sim.zonas || 0} zonas`
+      : 'Sin datos de simulación.';
+  }
+  const audit = document.getElementById('map-audit-note');
+  if (audit) {
+    const info = state.health.data?.checks ? null : null;
+    audit.textContent = 'Auditoría en PostgreSQL · trazabilidad completa';
+  }
+  refreshTacticalLayers();
 }
 
 function renderMapView() {
-  if (!state.queues.data.length && (state.queues.status === 'error')) {
-    return `<section aria-labelledby="map-title">
-      <div class="page-head">
-        <div class="page-head-main">
-          <span class="eyebrow">Geolocalización táctica</span>
-          <h1 id="map-title" class="page-title">MAPA <span class="accent">OPERATIVO</span></h1>
-        </div>
-      </div>
-      <div class="state-panel is-error">
-        ${icon('map')}
-        <h2>MAPA SIN DATOS</h2>
-        <p>${escapeHtml(state.queues.error || 'No se pudieron cargar las emergencias.')}</p>
-        <div class="state-actions">
-          <button type="button" class="btn btn-primary" data-action="refresh-map">${icon('refresh')}Reintentar</button>
-          <a class="btn btn-secondary" href="#/config">${icon('gear')}Configurar API</a>
-        </div>
-      </div>
-    </section>`;
-  }
-  if (!state.queues.data.length && (state.queues.status === 'idle' || state.queues.loading || state.queues.status === 'loading')) {
-    return `<section aria-labelledby="map-title">
-      <div class="page-head">
-        <div class="page-head-main">
-          <span class="eyebrow">Geolocalización táctica</span>
-          <h1 id="map-title" class="page-title">MAPA <span class="accent">OPERATIVO</span></h1>
-          <p class="lead">Cargando emergencias y unidades sobre la cuadrícula X/Y.</p>
-        </div>
-      </div>
-      <div class="state-panel">
-        <span class="spinner" aria-hidden="true"></span>
-        <h2>CARGANDO MAPA</h2>
-        <p>Consultando colas y unidades del backend.</p>
-      </div>
-    </section>`;
-  }
   const items = filteredMapEmergencyItems();
-  const located = items.filter((item) => Number.isInteger(item.x) && Number.isInteger(item.y));
-  const unlocated = items.filter((item) => !Number.isInteger(item.x) || !Number.isInteger(item.y));
-  const units = filteredMapUnits().filter((unit) => Number.isInteger(unit.x) && Number.isInteger(unit.y));
-  const warning = state.queues.error
-    ? `<div class="status-detail is-warn"><strong>Colas desactualizadas</strong><p>${escapeHtml(state.queues.error)}</p></div>`
-    : state.units.error
-      ? `<div class="status-detail is-warn"><strong>Unidades no disponibles</strong><p>${escapeHtml(state.units.error)}</p></div>`
+  const located = items.filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+  const units = filteredMapUnits();
+  const zones = state.mapData.data?.zonas || [];
+  const warning = state.mapData.error
+    ? `<div class="status-detail is-warn"><strong>Mapa no disponible</strong><p>${escapeHtml(state.mapData.error)}</p></div>`
+    : state.queues.error
+      ? `<div class="status-detail is-warn"><strong>Colas desactualizadas</strong><p>${escapeHtml(state.queues.error)}</p></div>`
       : '';
-  const unitRows = state.units.data.length
-    ? state.units.data.map((unit) => `<div class="unit-row">
-        <div><strong>${escapeHtml(unit.nombre)}</strong><span>${escapeHtml(departmentLabel(unit.departamento))} · ${escapeHtml(unit.estado)}</span></div>
-        <span class="badge ${unit.disponible ? 'badge-success' : 'badge-muted'}">${unit.disponible ? 'DISPONIBLE' : 'EN SERVICIO'}</span>
-      </div>`).join('')
-    : `<div class="empty-inline">${state.units.loading ? 'Cargando unidades…' : state.units.error ? 'No se pudieron cargar las unidades.' : 'No hay unidades informadas.'}</div>`;
-  const noLocation = unlocated.length
-    ? `<section class="panel no-location-panel">
-        <div class="panel-head">
-          <div><h2 class="panel-title">${icon('location')}Sin coordenadas</h2><span class="panel-kicker">${unlocated.length} ${unlocated.length === 1 ? 'emergencia' : 'emergencias'} fuera del mapa</span></div>
-        </div>
-        <div class="no-location-list">
-          ${unlocated.map((item) => `<div class="no-location-item">
-            <div class="no-location-copy"><strong>${escapeHtml(item.id)} · ${escapeHtml(departmentLabel(item.departamentos[0]))}</strong><span>${escapeHtml(truncate(item.texto || 'Sin descripción', 120))}</span></div>
-            <button type="button" class="btn btn-small btn-secondary" data-action="map-open" data-id="${escapeHtml(item.id)}">Abrir detalle</button>
-          </div>`).join('')}
-        </div>
-      </section>`
-    : '';
-  const emptyMap = !located.length
-    ? `<div class="map-empty"><div class="map-empty-inner"><strong>SIN MARCADORES UBICADOS</strong>${state.queues.data.length ? 'Las emergencias activas no tienen coordenadas válidas para los filtros actuales.' : 'No hay emergencias activas para mostrar.'}</div></div>`
-    : '';
+  const zoneRows = zones.length
+    ? zones.map((zone) => `<div class="zone-row"><span class="legend-block" style="background:${DEPT_COLORS[zone.departamentos?.[0]] || DEPT_COLORS.sin_asignar}"></span><div><strong>${escapeHtml(zone.nombre)}</strong><span>${zone.departamentos.map(departmentLabel).join(' ? ')}</span></div><span class="mono">${(items.filter((item) => item.zona === zone.id).length)}</span></div>`).join('')
+    : '<div class="empty-inline">Cargando localidades?</div>';
+  const sim = state.simulation.data;
   return `<section aria-labelledby="map-title">
     <div class="page-head">
       <div class="page-head-main">
-        <span class="eyebrow">Geolocalización táctica</span>
-        <h1 id="map-title" class="page-title">MAPA <span class="accent">OPERATIVO</span></h1>
-        <p class="lead">Cuadrícula normalizada de 0 a 1000. Los marcadores de emergencia se ordenan por severidad; las unidades se muestran en azul.</p>
+        <span class="eyebrow">Geolocalización táctica · Bogotá D.C.</span>
+        <h1 id="map-title" class="page-title">MAPA <span class="accent">REAL</span></h1>
+        <p class="lead">Localidades reales, red vial arterial y rutas calculadas con Dijkstra. Los departamentos operan en zonas asignadas de la ciudad.</p>
       </div>
       <div class="page-head-actions">
-        <button type="button" class="btn btn-secondary" data-action="refresh-map" ${state.queues.loading ? 'disabled' : ''}>${icon('refresh')}${state.queues.loading ? 'Actualizando…' : 'Actualizar'}</button>
+        <button type="button" class="btn btn-secondary" data-action="refresh-map" ${state.queues.loading ? 'disabled' : ''}>${icon('refresh')}${state.queues.loading ? 'Actualizando?' : 'Actualizar'}</button>
         <a class="btn btn-primary" href="#/ingreso">${icon('plus')}Nuevo reporte</a>
       </div>
     </div>
@@ -2899,26 +3212,18 @@ function renderMapView() {
       <section class="panel map-panel" aria-labelledby="tactical-map-title">
         <div class="map-toolbar">
           <div>
-            <h2 id="tactical-map-title" class="panel-title">${icon('map')}Cuadrícula táctica</h2>
-            <span class="panel-kicker">${located.length} emergencias · ${units.length} unidades</span>
+            <h2 id="tactical-map-title" class="panel-title">${icon('map')}Bogotá operativa</h2>
+            <span class="panel-kicker" id="map-counts">${located.length} emergencias · ${units.length} unidades</span>
           </div>
-          <span class="live-tag ${state.queues.error ? 'is-warn' : 'is-live'}">${state.queues.updatedAt ? `ACT. ${escapeHtml(timeAgo(state.queues.updatedAt))}` : 'SIN SYNC'}</span>
+          <span class="live-tag ${state.queues.error ? 'is-warn' : 'is-live'}" id="map-updated">${state.queues.updatedAt ? `ACT. ${escapeHtml(timeAgo(state.queues.updatedAt))}` : 'SIN SYNC'}</span>
         </div>
-        <div class="map-frame">
-          <span class="map-axis-title">X / Y · 0–1000</span>
-          <div class="map-axis map-axis-y" aria-hidden="true"><span>0</span><span>250</span><span>500</span><span>750</span><span>1000</span></div>
-          <div class="map-board" role="group" aria-label="Mapa de emergencias y unidades en coordenadas X e Y">
-            ${located.map(mapMarkerHtml).join('')}
-            ${units.map(unitMarkerHtml).join('')}
-            ${emptyMap}
-          </div>
-          <div class="map-axis map-axis-x" aria-hidden="true"><span>0</span><span>250</span><span>500</span><span>750</span><span>1000</span></div>
-        </div>
+        <div id="tactical-map" class="tactical-map" role="application" aria-label="Mapa de Bogot? con emergencias, unidades y rutas"></div>
         <div class="map-legend">
-          ${[1, 2, 3, 4, 5].map((severity) => `<span class="legend-item"><span class="legend-block sev-${severity}"></span>SEV ${severity}</span>`).join('')}
+          ${Object.entries(DEPARTMENTS).map(([key, dept]) => `<span class="legend-item"><span class="legend-block" style="background:${DEPT_COLORS[key]}"></span>${escapeHtml(dept.label)}</span>`).join('')}
           <span class="legend-item"><span class="legend-block unit"></span>UNIDAD</span>
+          <span class="legend-item"><span class="legend-route"></span>RUTA DIJKSTRA</span>
         </div>
-        <p class="map-mode-note">Datos reales de /api/colas y /api/unidades. La actualización se realiza cada ' + state.config.refreshSec + ' segundos.</p>
+        <p class="map-mode-note">Localidades y ejes viales reales de Datos Abiertos Bogot?. Las teselas de OpenStreetMap son opcionales: sin internet el mapa sigue mostrando zonas, vías y marcadores.</p>
       </section>
       <aside class="map-side">
         <section class="panel">
@@ -2939,51 +3244,76 @@ function renderMapView() {
               ${Object.entries(DEPARTMENTS).map(([key, department]) => `<option value="${key}"${state.filters.mapDept === key ? ' selected' : ''}>${escapeHtml(department.label)}</option>`).join('')}
             </select>
           </label>
-          <p class="map-mode-note">Los filtros no modifican las colas reales; solo la vista del mapa.</p>
+          <p class="map-mode-note">Los filtros no alteran las colas reales; solo la vista del mapa.</p>
+        </section>
+        <section class="panel simulation-panel">
+          <div class="panel-head">
+            <div><h2 class="panel-title">${icon('spark')}Simulación</h2><span class="panel-kicker">Emergencias al azar</span></div>
+            <span class="live-tag ${sim?.activa ? 'is-live' : 'is-warn'}">${sim?.activa ? 'ACTIVA' : 'DETENIDA'}</span>
+          </div>
+          <div class="sim-status" id="sim-status">${sim ? `<strong class="${sim.activa ? 'text-ok' : 'text-muted'}">${sim.activa ? 'SIMULANDO' : 'DETENIDA'}</strong> · ${sim.generadas || 0} generadas · ${sim.emergencias || 0} en sistema · ${sim.zonas || 0} zonas` : 'Sin datos de simulación.'}</div>
+          <div class="form-grid">
+            <label class="field"><span class="field-label">Intervalo (s)</span><input id="sim-interval" class="input" type="number" min="5" max="3600" step="5" value="${escapeHtml(sim?.intervalo_seg || 15)}" data-field="sim-interval"></label>
+            <label class="field"><span class="field-label">Cantidad</span><input id="sim-count" class="input" type="number" min="1" max="100" step="1" value="1" data-field="sim-count"></label>
+          </div>
+          <div class="sim-actions">
+            <button type="button" class="btn btn-small btn-primary" data-action="sim-start">${icon('play')}Iniciar</button>
+            <button type="button" class="btn btn-small btn-secondary" data-action="sim-stop">${icon('stop')}Detener</button>
+            <button type="button" class="btn btn-small btn-secondary" data-action="sim-step">${icon('spark')}Generar</button>
+          </div>
+          <div class="sim-actions">
+            <button type="button" class="btn btn-small btn-ghost" data-action="fleet-regenerate">${icon('refresh')}Regenerar flota</button>
+            <button type="button" class="btn btn-small btn-danger-outline" data-action="op-init">${icon('shield')}Reiniciar todo</button>
+          </div>
+          <p class="map-mode-note" id="map-audit-note">Auditoría en PostgreSQL · trazabilidad completa</p>
         </section>
         <section class="panel">
           <div class="panel-head">
-            <div><h2 class="panel-title">${icon('shield')}Unidades</h2><span class="panel-kicker">${state.units.data.length} registradas</span></div>
+            <div><h2 class="panel-title">${icon('shield')}Unidades</h2><span class="panel-kicker">${units.length} en vista</span></div>
           </div>
-          <div class="units-list">${unitRows}</div>
+          <div class="units-list" id="map-units-list">${units.length ? units.map(unitRowHtml).join('') : `<div class="empty-inline">${state.units.loading ? 'Cargando unidades?' : state.units.error ? 'No se pudieron cargar las unidades.' : 'No hay unidades informadas.'}</div>`}</div>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><div><h2 class="panel-title">${icon('location')}Zonas</h2><span class="panel-kicker">${zones.length} localidades</span></div></div>
+          <div class="zone-list">${zoneRows}</div>
         </section>
       </aside>
     </div>
-    ${noLocation}
   </section>`;
 }
 
 async function routeMap(token) {
   document.title = 'Mapa // SGE';
-  const needsQueues = queueNeedsLoad();
-  const needsUnits = unitNeedsLoad();
   showView(renderMapView(), true);
-  if (needsQueues || needsUnits) {
-    await Promise.all([
-      needsQueues ? loadQueues({ silent: Boolean(state.queues.data.length) }) : Promise.resolve(true),
-      needsUnits ? loadUnits({ silent: Boolean(state.units.data.length) }) : Promise.resolve(true)
-    ]);
-    if (token !== routeToken) return;
-    repaint(renderMapView(), false);
-  }
+  await Promise.all([
+    state.mapData.status === 'idle' ? loadMapData({ silent: true }) : Promise.resolve(true),
+    queueNeedsLoad() ? loadQueues({ silent: Boolean(state.queues.data.length) }) : Promise.resolve(true),
+    unitNeedsLoad() ? loadUnits({ silent: Boolean(state.units.data.length) }) : Promise.resolve(true),
+    loadSimulationState()
+  ]);
+  if (token !== routeToken) return;
+  showView(renderMapView(), false);
+  ensureTacticalMap();
+  ensureLocalities();
+  updateMapSide();
   startPolling(async () => {
-    await Promise.all([
-      loadQueues({ silent: true }),
-      loadUnits({ silent: true })
-    ]);
-    if (token === routeToken && activeRoute.name === 'mapa') repaint(renderMapView(), false);
+    await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true }), loadSimulationState()]);
+    if (token === routeToken && activeRoute.name === 'mapa') updateMapSide();
   }, state.config.refreshSec * 1000);
 }
 
 function openUnitDialog(unit) {
   if (!unit) return;
-  const coordinates = Number.isInteger(unit.x) && Number.isInteger(unit.y) ? `X ${unit.x} · Y ${unit.y}` : 'Sin ubicación';
+  const coordinates = Number.isFinite(unit.lat)
+    ? `${Number(unit.lat).toFixed(5)}, ${Number(unit.lng).toFixed(5)}`
+    : Number.isInteger(unit.x) ? `X ${unit.x} · Y ${unit.y}` : 'Sin ubicación';
   openDialog({
     title: unit.nombre,
     body: `<div class="about-list">
       <div class="about-row"><span>Identificador</span><strong>${escapeHtml(unit.id)}</strong></div>
       <div class="about-row"><span>Departamento</span><strong>${escapeHtml(departmentLabel(unit.departamento))}</strong></div>
       <div class="about-row"><span>Estado</span><strong>${escapeHtml(unit.estado)}</strong></div>
+      <div class="about-row"><span>Zona</span><strong>${escapeHtml(unit.zona_nombre || 'Sin zona')}</strong></div>
       <div class="about-row"><span>Coordenadas</span><strong>${escapeHtml(coordinates)}</strong></div>
     </div>`,
     confirmLabel: 'Cerrar',
@@ -3012,7 +3342,9 @@ function renderDetailView(item) {
   const remaining = remainingDepartments(item);
   const attended = (item.departamentos || []).filter((department) => isAttended(item, department));
   const confidence = typeof item.confianza === 'number' ? Math.round(item.confianza * 100) : null;
-  const coordinates = Number.isInteger(item.x) && Number.isInteger(item.y) ? { x: item.x, y: item.y } : null;
+  const coordinates = Number.isFinite(item.lat) && Number.isFinite(item.lng)
+    ? { lat: item.lat, lng: item.lng }
+    : Number.isInteger(item.x) && Number.isInteger(item.y) ? { x: item.x, y: item.y } : null;
   const currentAttending = state.attending?.id === item.id;
   const queueMembership = (item.departamentos || []).map((department) => `<div class="detail-queue-item">
       <div>${deptChip(department)}</div>
@@ -3020,10 +3352,20 @@ function renderDetailView(item) {
         ? '<span class="badge badge-success">ATENDIDA</span>'
         : `<button type="button" class="btn btn-small btn-primary${currentAttending ? ' is-loading' : ''}" data-action="detail-attend" data-id="${escapeHtml(item.id)}" data-dept="${escapeHtml(department)}" ${currentAttending ? 'disabled' : ''}>${icon('check')}${currentAttending ? 'Enviando…' : 'Atender'}</button>`}
     </div>`).join('');
+  const locationText = coordinates
+    ? coordinates.lat !== undefined
+      ? `${Number(coordinates.lat).toFixed(5)}, ${Number(coordinates.lng).toFixed(5)}`
+      : `X ${coordinates.x} · Y ${coordinates.y}`
+    : 'Sin ubicación';
   const location = coordinates
-    ? `<div class="location-preview" aria-hidden="true"><span class="location-marker" style="left:${coordinates.x / 10}%;top:${coordinates.y / 10}%"></span></div>
-      <div class="location-caption"><span>X: ${coordinates.x}</span><span>Y: ${coordinates.y}</span></div>`
-    : `<div class="empty-inline">Esta emergencia no tiene coordenadas X/Y.</div>`;
+    ? `<div class="about-list">
+        <div class="about-row"><span>Zona</span><strong>${escapeHtml(item.zona_nombre || item.zona || 'Sin zona')}</strong></div>
+        <div class="about-row"><span>Departamento de zona</span><strong>${escapeHtml(item.departamento_zona ? departmentLabel(item.departamento_zona) : '—')}</strong></div>
+        <div class="about-row"><span>Coordenadas</span><strong>${escapeHtml(locationText)}</strong></div>
+        <div class="about-row"><span>Ruta</span><strong>${item.ruta?.distancia_km ? `${Number(item.ruta.distancia_km).toFixed(2)} km · ${Number(item.eta_min || 0).toFixed(0)} min` : 'Sin ruta'}</strong></div>
+        <div class="about-row"><span>Origen</span><strong>${item.simulada ? 'Simulación' : escapeHtml(item.origen || 'panel')}</strong></div>
+      </div>`
+    : `<div class="empty-inline">Esta emergencia no tiene ubicación registrada.</div>`;
   return `<section aria-labelledby="detail-title">
     <div class="page-head">
       <div class="page-head-main">
@@ -3052,7 +3394,8 @@ function renderDetailView(item) {
             <div><dt>Confianza</dt><dd>${confidence === null ? 'No informada' : `${confidence}%`}</dd></div>
             <div><dt>Fecha</dt><dd>${escapeHtml(formatDate(item.fecha))}</dd></div>
             <div><dt>Origen</dt><dd>${escapeHtml(item.origen || 'texto')}</dd></div>
-            <div><dt>Coordenadas</dt><dd>${coordinates ? `X ${coordinates.x} · Y ${coordinates.y}` : 'Sin ubicación'}</dd></div>
+            <div><dt>Ubicación</dt><dd>${escapeHtml(locationText)}</dd></div>
+            <div><dt>Zona</dt><dd>${escapeHtml(item.zona_nombre || item.zona || 'Sin zona')}</dd></div>
             <div><dt>Unidad</dt><dd>${escapeHtml(item.unidad || 'No asignada')}</dd></div>
             <div><dt>Colas activas</dt><dd>${remaining.length}</dd></div>
             <div><dt>Colas atendidas</dt><dd>${attended.length}</dd></div>
@@ -3075,7 +3418,7 @@ function renderDetailView(item) {
           ${!remaining.length ? '<div class="attended-note"><strong>ATENDIDA EN TODAS LAS COLAS</strong>La emergencia ya no figura como activa en ningún departamento.</div>' : '<p class="provider-note">Atender una cola no cierra las demás. Cada departamento mantiene su propio estado.</p>'}
         </section>
         <section class="panel">
-          <div class="panel-head"><div><h2 class="panel-title">${icon('location')}Ubicación</h2><span class="panel-kicker">X / Y normalizado</span></div></div>
+          <div class="panel-head"><div><h2 class="panel-title">${icon('location')}Ubicación</h2><span class="panel-kicker">Bogotá · lat/lng</span></div></div>
           ${location}
         </section>
         <section class="panel">
@@ -3083,7 +3426,7 @@ function renderDetailView(item) {
           <div class="result-actions">
             <a class="btn btn-secondary btn-block" href="#/colas">${icon('queues')}Volver a colas</a>
             <a class="btn btn-ghost btn-block" href="#/mapa">${icon('map')}Abrir mapa</a>
-            <a class="btn btn-ghost btn-block" href="#/historial">${icon('history')}Historial</a>
+            <a class="btn btn-ghost btn-block" href="#/auditoria">${icon('history')}Auditoría</a>
           </div>
         </section>
       </aside>
@@ -3154,98 +3497,272 @@ async function routeDetail(id, token) {
   }, state.config.refreshSec * 1000);
 }
 
-function filteredHistory() {
-  const query = normalizeKey(state.historyQuery);
-  if (!query) return state.history;
-  return state.history.filter((item) => {
-    const haystack = normalizeKey([
-      item.id,
-      item.texto,
-      item.informe,
-      item.transcripcion,
-      ...(item.departamentos || []).map(departmentLabel)
-    ].join(' '));
-    return haystack.includes(query);
+function auditQueryString(extra = {}) {
+  const params = new URLSearchParams();
+  const filters = state.audit.filters;
+  for (const [key, value] of Object.entries({ tipo: filters.tipo, entidad: filters.entidad, entidad_id: filters.entidadId, q: filters.q, ...extra })) {
+    if (value !== '' && value !== null && value !== undefined) params.set(key, value);
+  }
+  return params.toString();
+}
+
+function auditTypeLabel(tipo) {
+  if (!tipo) return '?';
+  return String(tipo).replace(/\./g, ' ? ').replace(/_/g, ' ');
+}
+
+function loadAudit(options = {}) {
+  if (state.audit.loading) return Promise.resolve(false);
+  state.audit.loading = true;
+  state.audit.error = null;
+  if (options.silent !== true) repaint(renderAuditView(), false);
+  const query = auditQueryString({ limite: state.audit.limit, desplazamiento: state.audit.offset });
+  return Promise.all([
+    apiRequest(`${endpointFor('auditoria')}?${query}`, { timeout: 25000 }),
+    apiRequest(endpointFor('auditoriaResumen'), { timeout: 20000 }).catch(() => null)
+  ]).then(([events, summary]) => {
+    state.audit = {
+      ...state.audit,
+      status: 'ready',
+      data: Array.isArray(events?.eventos) ? events.eventos : [],
+      total: Number(events?.total) || 0,
+      summary,
+      error: null,
+      updatedAt: Date.now(),
+      loading: false
+    };
+    return true;
+  }).catch((error) => {
+    state.audit = { ...state.audit, status: 'error', error: readableError(error), loading: false };
+    if (options.silent !== true) toast('error', 'No se pudo cargar la auditoría', state.audit.error);
+    return false;
   });
 }
 
-function historyResultsHtml() {
-  const items = filteredHistory();
-  if (!state.history.length) {
-    return `<div class="history-empty">${icon('history')}<h2>AÚN NO HAY CLASIFICACIONES</h2><p>Los reportes clasificados aparecerán aquí y se conservarán solo en este navegador.</p><div class="state-actions"><a class="btn btn-primary" href="#/ingreso">${icon('plus')}Crear primer reporte</a></div></div>`;
-  }
-  if (!items.length) {
-    return `<div class="empty-inline">No hay clasificaciones que coincidan con la búsqueda. <button type="button" class="btn btn-small btn-ghost" data-action="history-clear-search">Limpiar búsqueda</button></div>`;
-  }
-  return `<div class="history-list">${items.map((item) => {
-    const confidence = typeof item.confianza === 'number' ? Math.round(item.confianza * 100) : null;
-    return `<details class="history-item">
-      <summary>
-        <div class="history-summary-main">
-          <div class="history-top">
-            ${severityTag(item.severidad)}
-            ${(item.departamentos || []).map(deptChip).join('')}
-            ${item.enqueued ? '<span class="badge badge-success">ENCOLADA</span>' : ''}
-            <span class="history-time">${escapeHtml(timeAgo(item.fecha))} · ${escapeHtml(item.id || 'Sin ID')}</span>
-          </div>
-          <p class="history-text">${escapeHtml(truncate(item.texto || item.informe || 'Sin relato', 180))}</p>
-        </div>
-      </summary>
-      <div class="history-detail">
-        <div class="history-detail-inner">
-          <dl class="detail-list">
-            <div><dt>Severidad</dt><dd>${item.severidad || '—'} · ${escapeHtml(SEVERITIES[item.severidad]?.label || 'Sin nivel')}</dd></div>
-            <div><dt>Confianza</dt><dd>${confidence === null ? 'No informada' : `${confidence}%`}</dd></div>
-            <div><dt>Fecha</dt><dd>${escapeHtml(formatDate(item.fecha))}</dd></div>
-            <div><dt>Origen</dt><dd>${escapeHtml(item.origen || 'texto')}</dd></div>
-            <div><dt>Coordenadas</dt><dd>${Number.isInteger(item.x) && Number.isInteger(item.y) ? `X ${item.x} · Y ${item.y}` : 'Sin ubicación'}</dd></div>
-            <div><dt>Estado</dt><dd>${item.enqueued ? `Encolada${item.enqueued.id ? ` · ${escapeHtml(item.enqueued.id)}` : ''}` : 'Solo clasificada'}</dd></div>
-          </dl>
-          ${item.informe ? `<div class="report-block"><h3>Informe</h3><div class="report-text">${escapeHtml(item.informe)}</div></div>` : ''}
-          ${item.texto ? `<div class="report-block"><h3>Relato</h3><div class="report-text">${escapeHtml(item.texto)}</div></div>` : ''}
-          <div class="history-actions">
-            <button type="button" class="btn btn-primary" data-action="history-view" data-id="${escapeHtml(item.localId)}">${icon('spark')}Ver resultado</button>
-            <button type="button" class="btn btn-secondary" data-action="history-reuse" data-id="${escapeHtml(item.localId)}">${icon('refresh')}Reutilizar relato</button>
-            <button type="button" class="btn btn-danger-outline" data-action="history-delete" data-id="${escapeHtml(item.localId)}">${icon('trash')}Eliminar</button>
-          </div>
-        </div>
-      </div>
-    </details>`;
-  }).join('')}</div>`;
-}
-
-function updateHistoryResults() {
-  const container = document.getElementById('history-results');
-  const count = document.getElementById('history-count');
-  const items = filteredHistory();
-  if (container) container.innerHTML = historyResultsHtml();
-  if (count) count.textContent = `${items.length} ${items.length === 1 ? 'registro' : 'registros'}`;
-}
-
-function renderHistorialView() {
-  const items = filteredHistory();
-  return `<section aria-labelledby="history-title">
+function renderAuditView() {
+  const audit = state.audit;
+  const summary = audit.summary;
+  const inactive = audit.error && !audit.data.length;
+  const rows = audit.data.length
+    ? audit.data.map((event) => `<tr>
+        <td class="mono">${event.id}</td>
+        <td>${escapeHtml(event.ocurrido_en || '')}</td>
+        <td><span class="badge badge-muted">${escapeHtml(event.actor || 'core')}</span></td>
+        <td>${escapeHtml(auditTypeLabel(event.tipo))}</td>
+        <td>${escapeHtml(event.entidad || '')}${event.entidad_id ? ` ? ${escapeHtml(event.entidad_id)}` : ''}</td>
+        <td>${/atendida|detenida|error|eliminada/.test(event.tipo || '') ? '<span class="badge badge-danger">cambio</span>' : '<span class="badge badge-success">evento</span>'}</td>
+        <td><button type="button" class="btn btn-small btn-ghost" data-action="audit-open" data-id="${event.id}">${icon('external')}Ver</button></td>
+      </tr>`).join('')
+    : `<tr><td colspan="7" class="muted">${inactive ? 'PostgreSQL no está disponible o la auditoría está desactivada.' : 'No hay eventos para los filtros actuales.'}</td></tr>`;
+  const topTypes = summary?.por_tipo?.length
+    ? summary.por_tipo.slice(0, 6).map((item) => `<div class="about-row"><span>${escapeHtml(auditTypeLabel(item.tipo))}</span><strong>${item.total}</strong></div>`).join('')
+    : '<div class="empty-inline">Sin actividad registrada.</div>';
+  const pages = Math.max(1, Math.ceil((audit.total || 0) / audit.limit));
+  const current = Math.floor(audit.offset / audit.limit) + 1;
+  return `<section aria-labelledby="audit-title">
     <div class="page-head">
       <div class="page-head-main">
-        <span class="eyebrow">Auditoría · Solo este navegador</span>
-        <h1 id="history-title" class="page-title">HISTORIAL DE <span class="accent">CLASIFICACIONES</span></h1>
-        <p class="lead">Consulta, reutiliza o elimina las clasificaciones guardadas localmente. El historial no se sincroniza entre dispositivos.</p>
+        <span class="eyebrow">Trazabilidad · PostgreSQL</span>
+        <h1 id="audit-title" class="page-title">REGISTRO DE <span class="accent">AUDITORÍA</span></h1>
+        <p class="lead">Cada reporte, clasificación, atención, unidad y encuesta queda sellado en una tabla append-only con hash encadenado.</p>
       </div>
       <div class="page-head-actions">
-        <button type="button" class="btn btn-danger-outline" data-action="history-clear" ${state.history.length ? '' : 'disabled'}>${icon('trash')}Vaciar historial</button>
-        <a class="btn btn-primary" href="#/ingreso">${icon('plus')}Nuevo reporte</a>
+        <button type="button" class="btn btn-secondary" data-action="audit-refresh" ${audit.loading ? 'disabled' : ''}>${icon('refresh')}${audit.loading ? 'Actualizando?' : 'Actualizar'}</button>
+        <a class="btn btn-primary" href="${endpointFor('auditoriaCsv')}?${auditQueryString()}" download>${icon('upload')}Exportar CSV</a>
       </div>
     </div>
-    <div class="local-note">${icon('info')}<p><strong>Almacenamiento local.</strong> Se conservan hasta ${MAX_HISTORY} clasificaciones en <span class="mono">localStorage</span>. Limpiar los datos del navegador elimina este historial.</p></div>
-    <div class="filter-bar">
-      <label class="field od-fill">
-        <span class="field-label">Buscar en el historial</span>
-        <input class="input" type="search" data-field="history-search" value="${escapeHtml(state.historyQuery)}" placeholder="ID, texto o departamento" autocomplete="off">
-      </label>
-      <span id="history-count" class="muted small">${items.length} ${items.length === 1 ? 'registro' : 'registros'}</span>
+    ${audit.error ? `<div class="status-detail is-warn"><strong>Auditoría con problemas</strong><p>${escapeHtml(audit.error)}</p></div>` : ''}
+    <div class="audit-grid">
+      <section class="panel audit-summary">
+        <div class="panel-head"><div><h2 class="panel-title">${icon('history')}Resumen</h2><span class="panel-kicker">Base de datos</span></div></div>
+        <div class="audit-metrics">
+          <div class="audit-metric"><span>EVENTOS</span><strong>${audit.total}</strong></div>
+          <div class="audit-metric"><span>ÚLTIMO</span><strong>${summary?.ultimo ? escapeHtml(formatDate(summary.ultimo)) : '?'}</strong></div>
+          <div class="audit-metric"><span>DB</span><strong class="${state.health.data?.raw?.auditoria?.conectada ? 'text-ok' : 'text-warn'}">${state.health.data?.raw?.auditoria?.estado || 'local'}</strong></div>
+        </div>
+        <div class="about-list">${topTypes}</div>
+        <p class="map-mode-note">Tabla <span class="mono">auditoria.eventos</span> ? triggers + eventos del motor C++ ? SHA-256 encadenado.</p>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">${icon('queues')}Filtros</h2><span class="panel-kicker">Consulta SQL</span></div></div>
+        <div class="filter-grid">
+          <label class="field"><span class="field-label">Tipo</span><input class="input" data-field="audit-tipo" value="${escapeHtml(audit.filters.tipo)}" placeholder="emergencia.creada"></label>
+          <label class="field"><span class="field-label">Entidad</span><input class="input" data-field="audit-entidad" value="${escapeHtml(audit.filters.entidad)}" placeholder="emergencia, unidad?"></label>
+          <label class="field"><span class="field-label">ID</span><input class="input" data-field="audit-id" value="${escapeHtml(audit.filters.entidadId)}" placeholder="EMG-1001"></label>
+          <label class="field"><span class="field-label">Texto</span><input class="input" data-field="audit-q" value="${escapeHtml(audit.filters.q)}" placeholder="zona, actor, descripción?"></label>
+        </div>
+        <div class="sim-actions">
+          <button type="button" class="btn btn-small btn-primary" data-action="audit-filter">${icon('check')}Aplicar</button>
+          <button type="button" class="btn btn-small btn-ghost" data-action="audit-clear">${icon('x')}Limpiar</button>
+        </div>
+      </section>
     </div>
-    <div id="history-results">${historyResultsHtml()}</div>
+    <section class="panel audit-table-panel">
+      <div class="panel-head">
+        <div><h2 class="panel-title">${icon('text')}Eventos</h2><span class="panel-kicker">${audit.total} registros · página ${current} de ${pages}</span></div>
+        <span class="live-tag ${audit.error ? 'is-warn' : 'is-live'}">${audit.updatedAt ? `ACT. ${escapeHtml(timeAgo(audit.updatedAt))}` : 'SIN SYNC'}</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table audit-table">
+          <thead><tr><th>#</th><th>Fecha</th><th>Actor</th><th>Tipo</th><th>Entidad</th><th>Clase</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="pagination">
+        <button type="button" class="btn btn-small btn-secondary" data-action="audit-page" data-offset="0" ${current <= 1 ? 'disabled' : ''}>Inicio</button>
+        <button type="button" class="btn btn-small btn-secondary" data-action="audit-page" data-offset="${Math.max(0, audit.offset - audit.limit)}" ${current <= 1 ? 'disabled' : ''}>Anterior</button>
+        <span class="mono muted">${audit.offset + 1}?${Math.min(audit.offset + audit.limit, audit.total)} de ${audit.total}</span>
+        <button type="button" class="btn btn-small btn-secondary" data-action="audit-page" data-offset="${audit.offset + audit.limit}" ${current >= pages ? 'disabled' : ''}>Siguiente</button>
+        <button type="button" class="btn btn-small btn-secondary" data-action="audit-page" data-offset="${(pages - 1) * audit.limit}" ${current >= pages ? 'disabled' : ''}>Final</button>
+      </div>
+    </section>
   </section>`;
+}
+
+async function routeAudit(token) {
+  document.title = 'Auditoría // SGE';
+  showView(renderAuditView(), true);
+  if (!state.audit.updatedAt || Date.now() - state.audit.updatedAt > 15000) {
+    await loadAudit({ silent: true });
+    if (token !== routeToken) return;
+    showView(renderAuditView(), false);
+  }
+  startPolling(async () => {
+    await loadAudit({ silent: true });
+    if (token === routeToken && activeRoute.name === 'auditoria') showView(renderAuditView(), false);
+  }, 15000);
+}
+
+function openAuditDialog(event) {
+  if (!event) return;
+  openDialog({
+    title: `Evento #${event.id} · ${auditTypeLabel(event.tipo)}`,
+    body: `<div class="about-list">
+      <div class="about-row"><span>Fecha</span><strong>${escapeHtml(event.ocurrido_en || '')}</strong></div>
+      <div class="about-row"><span>Actor</span><strong>${escapeHtml(event.actor || '')}</strong></div>
+      <div class="about-row"><span>Entidad</span><strong>${escapeHtml(event.entidad || '')}${event.entidad_id ? ` ? ${escapeHtml(event.entidad_id)}` : ''}</strong></div>
+    </div>
+    <pre class="json-block">${escapeHtml(JSON.stringify(event.cambios || event.datos || {}, null, 2))}</pre>`,
+    confirmLabel: 'Cerrar',
+    cancelLabel: null
+  });
+}
+
+async function loadSurveys(options = {}) {
+  if (state.surveys.loading) return false;
+  state.surveys.loading = true;
+  const range = options.range || state.surveys.range;
+  try {
+    const base = await apiRequest(endpointFor('encuestas'), { timeout: 20000 });
+    let rangeItems = null;
+    if (range && (range.min !== 1 || range.max !== 5)) {
+      const filtered = await apiRequest(`${endpointFor('encuestasRango')}?min=${range.min}&max=${range.max}`, { timeout: 20000 });
+      rangeItems = Array.isArray(filtered?.encuestas) ? filtered.encuestas : [];
+    }
+    state.surveys = {
+      status: 'ready',
+      data: base,
+      range,
+      rangeItems,
+      error: null,
+      loading: false,
+      updatedAt: Date.now()
+    };
+    return true;
+  } catch (error) {
+    state.surveys = { ...state.surveys, status: 'error', error: readableError(error), loading: false };
+    if (!options.silent) toast('error', 'No se pudieron cargar las encuestas', state.surveys.error);
+    return false;
+  }
+}
+
+function renderSurveyView() {
+  const surveys = state.surveys;
+  const data = surveys.data;
+  const items = surveys.rangeItems || data?.encuestas || [];
+  const hist = data?.histograma || {};
+  const max = Math.max(1, ...[1, 2, 3, 4, 5].map((n) => Number(hist[n] || 0)));
+  const bars = [1, 2, 3, 4, 5].map((n) => {
+    const count = Number(hist[n] || 0);
+    const height = Math.max(4, Math.round((count / max) * 100));
+    return `<div class="histogram-col"><span class="histogram-count">${count}</span><div class="histogram-bar sev-${n}" style="height:${height}%"></div><span class="histogram-label">${n}?</span></div>`;
+  }).join('');
+  const min = data?.minimo;
+  const maxItem = data?.maximo;
+  const range = surveys.range || { min: 1, max: 5 };
+  const rows = items.length
+    ? items.map((item) => `<tr>
+        <td class="mono">${escapeHtml(item.id)}</td>
+        <td>${escapeHtml(item.telefonoUsuario || '?')}</td>
+        <td>${deptChip(item.departamento)}</td>
+        <td><span class="stars">${'?'.repeat(Number(item.calificacion) || 0)}${'?'.repeat(5 - (Number(item.calificacion) || 0))}</span></td>
+        <td>${escapeHtml(item.comentario || '')}</td>
+        <td><button type="button" class="btn btn-small btn-danger-outline" data-action="survey-delete" data-id="${escapeHtml(item.id)}" data-calificacion="${item.calificacion}">${icon('trash')}Eliminar</button></td>
+      </tr>`).join('')
+    : `<tr><td colspan="6" class="muted">No hay encuestas en el rango seleccionado.</td></tr>`;
+  return `<section aria-labelledby="surveys-title">
+    <div class="page-head">
+      <div class="page-head-main">
+        <span class="eyebrow">Satisfacción · árbol binario de búsqueda</span>
+        <h1 id="surveys-title" class="page-title">ENCUESTAS DE <span class="accent">SATISFACCIÓN</span></h1>
+        <p class="lead">El ABB ordena por (calificación, id). El histograma, el mínimo y el máximo salen de un recorrido in-order O(n); el rango se poda en O(h + k).</p>
+      </div>
+      <div class="page-head-actions">
+        <button type="button" class="btn btn-secondary" data-action="survey-refresh" ${surveys.loading ? 'disabled' : ''}>${icon('refresh')}${surveys.loading ? 'Cargando?' : 'Actualizar'}</button>
+        <button type="button" class="btn btn-primary" data-action="survey-regenerate">${icon('spark')}Generar muestras</button>
+      </div>
+    </div>
+    ${surveys.error ? `<div class="status-detail is-warn"><strong>Encuestas no disponibles</strong><p>${escapeHtml(surveys.error)}</p></div>` : ''}
+    <div class="survey-grid">
+      <section class="panel histogram-panel">
+        <div class="panel-head"><div><h2 class="panel-title">${icon('survey')}Distribución</h2><span class="panel-kicker">${data?.total || 0} encuestas</span></div></div>
+        <div class="histogram">${bars}</div>
+      </section>
+      <section class="panel"><div class="panel-head"><div><h2 class="panel-title">${icon('alert')}Peor encuesta</h2><span class="panel-kicker">Mínimo del ABB</span></div></div>
+        ${min ? `<div class="about-list"><div class="about-row"><span>${escapeHtml(min.id)}</span><strong>${'?'.repeat(Number(min.calificacion) || 0)}</strong></div><div class="about-row"><span>${escapeHtml(min.comentario || '')}</span><strong>${escapeHtml(departmentLabel(min.departamento))}</strong></div></div>` : '<div class="empty-inline">Sin datos.</div>'}
+      </section>
+      <section class="panel"><div class="panel-head"><div><h2 class="panel-title">${icon('check')}Mejor encuesta</h2><span class="panel-kicker">Máximo del ABB</span></div></div>
+        ${maxItem ? `<div class="about-list"><div class="about-row"><span>${escapeHtml(maxItem.id)}</span><strong>${'?'.repeat(Number(maxItem.calificacion) || 0)}</strong></div><div class="about-row"><span>${escapeHtml(maxItem.comentario || '')}</span><strong>${escapeHtml(departmentLabel(maxItem.departamento))}</strong></div></div>` : '<div class="empty-inline">Sin datos.</div>'}
+      </section>
+    </div>
+    <section class="panel">
+      <div class="panel-head"><div><h2 class="panel-title">${icon('queues')}Búsqueda por rango</h2><span class="panel-kicker">Poda del árbol · O(h + k)</span></div><span class="badge badge-muted">${range.min}? ? ${range.max}?</span></div>
+      <div class="sim-actions">
+        <button type="button" class="btn btn-small btn-secondary" data-action="survey-range" data-min="1" data-max="5">Todas</button>
+        <button type="button" class="btn btn-small btn-secondary" data-action="survey-range" data-min="1" data-max="2">Críticas 1–2★</button>
+        <button type="button" class="btn btn-small btn-secondary" data-action="survey-range" data-min="3" data-max="3">Regulares 3?</button>
+        <button type="button" class="btn btn-small btn-secondary" data-action="survey-range" data-min="4" data-max="5">Positivas 4?5?</button>
+      </div>
+    </section>
+    <div class="survey-layout">
+      <section class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">${icon('text')}Encuestas</h2><span class="panel-kicker">${items.length} en vista</span></div></div>
+        <div class="table-wrap"><table class="data-table"><thead><tr><th>ID</th><th>Teléfono</th><th>Departamento</th><th>Calificación</th><th>Comentario</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+      </section>
+      <aside class="panel">
+        <div class="panel-head"><div><h2 class="panel-title">${icon('plus')}Nueva encuesta</h2><span class="panel-kicker">Inserta en el ABB</span></div></div>
+        <form data-form="survey" class="stack">
+          <label class="field"><span class="field-label">Teléfono</span><input class="input" name="telefonoUsuario" placeholder="3001234567" required></label>
+          <label class="field"><span class="field-label">Departamento</span><select class="select" name="departamento">${Object.entries(DEPARTMENTS).map(([key, dept]) => `<option value="${key}">${escapeHtml(dept.label)}</option>`).join('')}</select></label>
+          <label class="field"><span class="field-label">Calificación</span><select class="select" name="calificacion">${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${n} ?</option>`).join('')}</select></label>
+          <label class="field"><span class="field-label">Comentario</span><textarea class="textarea" name="comentario" maxlength="400" placeholder="¿Cómo fue la atenciónón?"></textarea></label>
+          <button type="submit" class="btn btn-primary">${icon('send')}Insertar encuesta</button>
+        </form>
+      </aside>
+    </div>
+  </section>`;
+}
+
+async function routeSurveys(token) {
+  document.title = 'Encuestas // SGE';
+  showView(renderSurveyView(), true);
+  await loadSurveys({ silent: true });
+  if (token !== routeToken) return;
+  showView(renderSurveyView(), false);
+  startPolling(async () => {
+    await loadSurveys({ silent: true });
+    if (token === routeToken && activeRoute.name === 'encuestas') showView(renderSurveyView(), false);
+  }, 30000);
 }
 
 function renderConfigView() {
@@ -3309,8 +3826,8 @@ function renderConfigView() {
           <div class="form-grid">
             <label class="field"><span class="field-label">Identificador</span><input id="unit-id" class="input" type="text" placeholder="AMB-001" autocomplete="off"></label>
             <label class="field"><span class="field-label">Departamento</span><select id="unit-department" class="select">${Object.entries(DEPARTMENTS).map(([key, value]) => `<option value="${key}">${escapeHtml(value.label)}</option>`).join('')}</select></label>
-            <label class="field"><span class="field-label">Coordenada X</span><input id="unit-x" class="input" type="number" min="0" max="1000" step="1" placeholder="500"></label>
-            <label class="field"><span class="field-label">Coordenada Y</span><input id="unit-y" class="input" type="number" min="0" max="1000" step="1" placeholder="500"></label>
+            <label class="field"><span class="field-label">Latitud</span><input id="unit-lat" class="input" type="number" min="-90" max="90" step="0.00001" placeholder="4.6483"></label>
+            <label class="field"><span class="field-label">Longitud</span><input id="unit-lng" class="input" type="number" min="-180" max="180" step="0.00001" placeholder="-74.0833"></label>
             <label class="field"><span class="field-label">Efectividad</span><input id="unit-efectividad" class="input" type="number" min="0.1" step="0.1" value="1.0"></label>
             <label class="field"><span class="field-label">Velocidad</span><input id="unit-velocidad" class="input" type="number" min="1" step="1" value="30"></label>
           </div>
@@ -3323,11 +3840,11 @@ function renderConfigView() {
           </div>
         </section>
         <section class="panel settings-section">
-          <div class="panel-head"><div><h2 class="panel-title">${icon('history')}Datos locales</h2><span class="panel-kicker">Historial de clasificaciones</span></div><span class="badge badge-muted">${state.history.length} / ${MAX_HISTORY}</span></div>
-          <p class="panel-sub">El historial se guarda en este navegador. No incluye credenciales ni claves de API.</p>
+          <div class="panel-head"><div><h2 class="panel-title">${icon('history')}Auditoría</h2><span class="panel-kicker">PostgreSQL · append-only</span></div><span class="badge badge-muted">${state.audit.total || 0} eventos</span></div>
+          <p class="panel-sub">El panel no guarda historial local. Cada acción se registra en la base con actor, entidad, payload JSON y hash encadenado.</p>
           <div class="settings-actions">
-            <a class="btn btn-secondary" href="#/historial">${icon('history')}Abrir historial</a>
-            <button type="button" class="btn btn-danger-outline" data-action="config-clear-history" ${state.history.length ? '' : 'disabled'}>${icon('trash')}Borrar historial</button>
+            <a class="btn btn-secondary" href="#/auditoria">${icon('history')}Abrir auditoría</a>
+            <a class="btn btn-ghost" href="${endpointFor('auditoriaCsv')}" download>${icon('upload')}Exportar CSV</a>
           </div>
         </section>
       </div>
@@ -3337,7 +3854,8 @@ function renderConfigView() {
           <div class="about-list">
             <div class="about-row"><span>Versión</span><strong>1.0.0</strong></div>
             <div class="about-row"><span>Frontend</span><strong>HTML · CSS · JS</strong></div>
-            <div class="about-row"><span>Almacenamiento</span><strong>localStorage</strong></div>
+            <div class="about-row"><span>Auditoría</span><strong>PostgreSQL</strong></div>
+            <div class="about-row"><span>Mapa</span><strong>Bogotá · Leaflet</strong></div>
             <div class="about-row"><span>Clasificador</span><strong>Backend real</strong></div>
             <div class="about-row"><span>API de colas</span><strong>/api/colas</strong></div>
             <div class="about-row"><span>Claves de API</span><strong>Nunca en el cliente</strong></div>
@@ -3383,7 +3901,7 @@ function paintActiveDataView() {
     return;
   }
   if (activeRoute.name === 'mapa') {
-    repaint(renderMapView(), false);
+    updateMapSide();
     return;
   }
   if (activeRoute.name === 'detalle') {
@@ -3530,34 +4048,34 @@ async function testConfiguration() {
 async function addUnitFromForm() {
   const id = String(document.getElementById('unit-id')?.value || '').trim();
   const department = String(document.getElementById('unit-department')?.value || '').trim();
-  const rawX = String(document.getElementById('unit-x')?.value || '').trim();
-  const rawY = String(document.getElementById('unit-y')?.value || '').trim();
+  const rawLat = String(document.getElementById('unit-lat')?.value || '').trim();
+  const rawLng = String(document.getElementById('unit-lng')?.value || '').trim();
   const efectividad = Number(document.getElementById('unit-efectividad')?.value || 1);
   const velocidad = Number(document.getElementById('unit-velocidad')?.value || 30);
-  const x = Number(rawX);
-  const y = Number(rawY);
+  const lat = Number(rawLat);
+  const lng = Number(rawLng);
   if (!id) {
     toast('error', 'Falta el identificador', 'Escribe el ID real de la unidad.');
     return;
   }
-  if (!rawX || !rawY || !Number.isInteger(x) || !Number.isInteger(y) || x < 0 || x > 1000 || y < 0 || y > 1000) {
-    toast('error', 'Coordenadas inv?lidas', 'X e Y deben ser enteros entre 0 y 1000.');
+  if (!rawLat || !rawLng || !Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    toast('error', 'Ubicación inválida', 'Latitud y longitud deben ser coordenadas reales de Bogotá.');
     return;
   }
   if (!Number.isFinite(efectividad) || efectividad <= 0 || !Number.isFinite(velocidad) || velocidad <= 0) {
-    toast('error', 'Par?metros inv?lidos', 'Efectividad y velocidad deben ser mayores que cero.');
+    toast('error', 'Parámetros inválidos', 'Efectividad y velocidad deben ser mayores que cero.');
     return;
   }
   try {
     await apiRequest(endpointFor('unidades'), {
       method: 'POST',
-      body: { id, departamento: department, x, y, efectividad, velocidad },
+      body: { id, departamento: department, lat, lng, efectividad, velocidad },
       timeout: 20000
     });
     document.getElementById('unit-id').value = '';
-    document.getElementById('unit-x').value = '';
-    document.getElementById('unit-y').value = '';
-    toast('success', 'Unidad registrada', `${id} qued? disponible para ${departmentLabel(department)}.`);
+    document.getElementById('unit-lat').value = '';
+    document.getElementById('unit-lng').value = '';
+    toast('success', 'Unidad registrada', `${id} quedó disponible para ${departmentLabel(department)}.`);
     await loadUnits({ silent: true });
     if (activeRoute.name === 'config') repaint(renderConfigView(), false);
   } catch (error) {
@@ -3589,37 +4107,176 @@ async function resetConfiguration() {
   toast('success', 'Configuración restablecida', 'Los valores predeterminados están activos.');
 }
 
-async function clearHistory() {
-  if (!state.history.length) return;
+async function startSimulation() {
+  const interval = clamp(Number(document.getElementById('sim-interval')?.value || state.simulation.interval || 15), 5, 3600);
+  try {
+    const payload = await apiRequest(endpointFor('simulacionIniciar'), {
+      method: 'POST',
+      body: { intervalo_seg: interval },
+      timeout: 20000
+    });
+    state.simulation = { status: 'ready', data: payload, error: null, loading: false, interval };
+    updateMapSide();
+    toast('success', 'Simulación activa', `Se generará una emergencia cada ${interval} s en Bogotá.`);
+  } catch (error) {
+    toast('error', 'No se pudo iniciar la simulación', readableError(error));
+  }
+}
+
+async function stopSimulation() {
+  try {
+    const payload = await apiRequest(endpointFor('simulacionDetener'), { method: 'POST', timeout: 20000 });
+    state.simulation = { status: 'ready', data: payload, error: null, loading: false, interval: payload?.intervalo_seg || state.simulation.interval };
+    updateMapSide();
+    toast('info', 'Simulación detenida', `${payload?.generadas || 0} emergencias generadas en total.`);
+  } catch (error) {
+    toast('error', 'No se pudo detener la simulación', readableError(error));
+  }
+}
+
+async function simulationStep() {
+  const cantidad = clamp(Number(document.getElementById('sim-count')?.value || 1), 1, 100);
+  try {
+    const payload = await apiRequest(endpointFor('simulacionPaso'), {
+      method: 'POST',
+      body: { cantidad },
+      timeout: 30000
+    });
+    await Promise.all([loadQueues({ silent: true }), loadSimulationState()]);
+    updateMapSide();
+    toast('success', 'Emergencias generadas', `${payload?.generadas || cantidad} reportes aleatorios en localidades de Bogotá.`);
+  } catch (error) {
+    toast('error', 'No se pudo generar la emergencia', readableError(error));
+  }
+}
+
+async function regenerateFleet() {
   const confirmed = await confirmDialog(
-    'Vaciar historial',
-    `<p>Se eliminarán las <strong>${state.history.length}</strong> clasificaciones guardadas en este navegador. Esta acción no se puede deshacer.</p>`,
-    'Vaciar historial',
+    'Regenerar flota',
+    '<p>Se eliminarán las unidades actuales y se crearán 3 por departamento dentro de sus zonas de la ciudad. Las atenciones activas quedarán sin unidad asignada.</p>',
+    'Regenerar',
     true
   );
   if (!confirmed) return;
-  state.history = [];
-  persistHistory();
-  if (activeRoute.name === 'historial') repaint(renderHistorialView(), false);
-  if (activeRoute.name === 'config') repaint(renderConfigView(), false);
-  toast('success', 'Historial vaciado', 'No quedan clasificaciones locales.');
+  try {
+    const payload = await apiRequest(endpointFor('flotaRegenerar'), {
+      method: 'POST',
+      body: { por_departamento: 3, persistir: true },
+      timeout: 30000
+    });
+    await loadUnits({ silent: true });
+    toast('success', 'Flota regenerada', `${payload?.unidades?.length || 0} unidades ubicadas al azar en sus zonas.`);
+    updateMapSide();
+  } catch (error) {
+    toast('error', 'No se pudo regenerar la flota', readableError(error));
+  }
 }
 
-async function deleteHistoryItem(localId) {
-  const item = state.history.find((entry) => entry.localId === localId);
-  if (!item) return;
+async function initializeOperation() {
   const confirmed = await confirmDialog(
-    'Eliminar clasificación',
-    `<p>Se eliminará <strong>${escapeHtml(item.id || 'este registro')}</strong> del historial local. La emergencia encolada, si existe, no se modifica.</p>`,
+    'Reiniciar operación',
+    '<p>Se vaciarán colas, unidades y encuestas; luego se creará una flota aleatoria y 10 emergencias iniciales. Los eventos de auditoría se conservan.</p>',
+    'Reiniciar',
+    true
+  );
+  if (!confirmed) return;
+  try {
+    const payload = await apiRequest(endpointFor('inicializar'), {
+      method: 'POST',
+      body: { unidades_por_departamento: 3, emergencias_iniciales: 10 },
+      timeout: 60000
+    });
+    await Promise.all([loadQueues({ silent: true }), loadUnits({ silent: true }), loadSimulationState(), loadMapData({ silent: true })]);
+    updateMapSide();
+    toast('success', 'Operación reiniciada', `${payload?.unidades?.length || 0} unidades y ${payload?.generadas || 0} emergencias.`);
+  } catch (error) {
+    toast('error', 'No se pudo reiniciar la operación', readableError(error));
+  }
+}
+
+function readAuditFilters() {
+  state.audit.filters = {
+    tipo: String(document.querySelector('[data-field="audit-tipo"]')?.value || '').trim(),
+    entidad: String(document.querySelector('[data-field="audit-entidad"]')?.value || '').trim(),
+    entidadId: String(document.querySelector('[data-field="audit-id"]')?.value || '').trim(),
+    q: String(document.querySelector('[data-field="audit-q"]')?.value || '').trim()
+  };
+}
+
+async function applyAuditFilters() {
+  readAuditFilters();
+  state.audit.offset = 0;
+  await loadAudit();
+  repaint(renderAuditView(), false);
+}
+
+async function clearAuditFilters() {
+  state.audit.filters = { tipo: '', entidad: '', entidadId: '', q: '' };
+  state.audit.offset = 0;
+  await loadAudit();
+  repaint(renderAuditView(), false);
+}
+
+async function setSurveyRange(min, max) {
+  state.surveys.range = { min, max };
+  await loadSurveys({ range: { min, max } });
+  repaint(renderSurveyView(), false);
+}
+
+async function deleteSurvey(id, calificacion) {
+  const confirmed = await confirmDialog(
+    'Eliminar encuesta',
+    `<p>Se eliminará la encuesta <strong>${escapeHtml(id)}</strong> del árbol y de PostgreSQL.</p>`,
     'Eliminar',
     true
   );
   if (!confirmed) return;
-  state.history = state.history.filter((entry) => entry.localId !== localId);
-  persistHistory();
-  if (activeRoute.name === 'historial') repaint(renderHistorialView(), false);
-  if (activeRoute.name === 'config') repaint(renderConfigView(), false);
-  toast('success', 'Registro eliminado', 'El historial local se actualizó.');
+  try {
+    const url = appendQuery(`${endpointFor('encuestas')}/${encodeURIComponent(id)}`, 'calificacion', calificacion);
+    await apiRequest(url, { method: 'DELETE', timeout: 20000 });
+    await loadSurveys({ silent: true });
+    repaint(renderSurveyView(), false);
+    toast('success', 'Encuesta eliminada', `${id} salió del ABB.`);
+  } catch (error) {
+    toast('error', 'No se pudo eliminar la encuesta', readableError(error));
+  }
+}
+
+async function regenerateSurveys() {
+  try {
+    await apiRequest(endpointFor('encuestasRegenerar'), {
+      method: 'POST',
+      body: { cantidad: 25 },
+      timeout: 30000
+    });
+    await loadSurveys({ silent: true });
+    repaint(renderSurveyView(), false);
+    toast('success', 'Muestras generadas', 'Se regeneraron 25 encuestas en el ABB.');
+  } catch (error) {
+    toast('error', 'No se pudieron regenerar las encuestas', readableError(error));
+  }
+}
+
+async function submitSurveyForm(form) {
+  const data = new FormData(form);
+  const payload = {
+    telefonoUsuario: String(data.get('telefonoUsuario') || '').trim(),
+    departamento: String(data.get('departamento') || 'bomberos'),
+    calificacion: Number(data.get('calificacion') || 5),
+    comentario: String(data.get('comentario') || '').trim()
+  };
+  if (!payload.telefonoUsuario) {
+    toast('error', 'Falta el teléfono', 'Escribe un número de contacto para la encuesta.');
+    return;
+  }
+  try {
+    await apiRequest(endpointFor('encuestas'), { method: 'POST', body: payload, timeout: 20000 });
+    await loadSurveys({ silent: true });
+    repaint(renderSurveyView(), false);
+    toast('success', 'Encuesta insertada', `${payload.calificacion}★ para ${departmentLabel(payload.departamento)}.`);
+  } catch (error) {
+    toast('error', 'No se pudo insertar la encuesta', readableError(error));
+  }
 }
 
 async function warmupProvider() {
@@ -3652,9 +4309,10 @@ async function refreshQueueData() {
 async function refreshMapData() {
   await Promise.all([
     loadQueues({ silent: Boolean(state.queues.data.length) }),
-    loadUnits({ silent: Boolean(state.units.data.length) })
+    loadUnits({ silent: Boolean(state.units.data.length) }),
+    loadSimulationState()
   ]);
-  if (activeRoute.name === 'mapa') repaint(renderMapView(), false);
+  if (activeRoute.name === 'mapa') updateMapSide();
 }
 
 async function refreshDetailData(id) {
@@ -3787,27 +4445,65 @@ async function handleAction(action, element) {
     openUnitDialog(unit);
     return;
   }
-  if (action === 'history-view') {
-    const item = state.history.find((entry) => entry.localId === element.dataset.id);
-    restoreDraft(item);
+  if (action === 'sim-start') {
+    await startSimulation();
     return;
   }
-  if (action === 'history-reuse') {
-    const item = state.history.find((entry) => entry.localId === element.dataset.id);
-    historyItemToIntake(item);
+  if (action === 'sim-stop') {
+    await stopSimulation();
     return;
   }
-  if (action === 'history-delete') {
-    await deleteHistoryItem(element.dataset.id);
+  if (action === 'sim-step') {
+    await simulationStep();
     return;
   }
-  if (action === 'history-clear') {
-    await clearHistory();
+  if (action === 'fleet-regenerate') {
+    await regenerateFleet();
     return;
   }
-  if (action === 'history-clear-search') {
-    state.historyQuery = '';
-    repaint(renderHistorialView(), false);
+  if (action === 'op-init') {
+    await initializeOperation();
+    return;
+  }
+  if (action === 'audit-refresh') {
+    await loadAudit();
+    repaint(renderAuditView(), false);
+    return;
+  }
+  if (action === 'audit-filter') {
+    await applyAuditFilters();
+    return;
+  }
+  if (action === 'audit-clear') {
+    await clearAuditFilters();
+    return;
+  }
+  if (action === 'audit-page') {
+    state.audit.offset = Math.max(0, Number(element.dataset.offset) || 0);
+    await loadAudit();
+    repaint(renderAuditView(), false);
+    return;
+  }
+  if (action === 'audit-open') {
+    const event = state.audit.data.find((entry) => String(entry.id) === String(element.dataset.id));
+    openAuditDialog(event);
+    return;
+  }
+  if (action === 'survey-refresh') {
+    await loadSurveys();
+    repaint(renderSurveyView(), false);
+    return;
+  }
+  if (action === 'survey-regenerate') {
+    await regenerateSurveys();
+    return;
+  }
+  if (action === 'survey-range') {
+    await setSurveyRange(Number(element.dataset.min) || 1, Number(element.dataset.max) || 5);
+    return;
+  }
+  if (action === 'survey-delete') {
+    await deleteSurvey(element.dataset.id, Number(element.dataset.calificacion) || 1);
     return;
   }
   if (action === 'config-test') {
@@ -3826,9 +4522,6 @@ async function handleAction(action, element) {
     await loadUnits();
     if (activeRoute.name === 'config') repaint(renderConfigView(), false);
     return;
-  }
-  if (action === 'config-clear-history') {
-    await clearHistory();
   }
 }
 
@@ -3852,6 +4545,10 @@ function handleSubmit(event) {
     event.preventDefault();
     handleConfigSubmit(event.target);
   }
+  if (event.target.dataset.form === 'survey') {
+    event.preventDefault();
+    submitSurveyForm(event.target);
+  }
 }
 
 function handleInput(event) {
@@ -3867,19 +4564,10 @@ function handleInput(event) {
     }
     return;
   }
-  if (field === 'loc-x' || field === 'loc-y') {
-    state.intake[field === 'loc-x' ? 'x' : 'y'] = event.target.value;
-    updateLocationPreview();
-    return;
-  }
   if (field === 'queue-search') {
     state.filters.queueQuery = event.target.value;
     updateQueueResults();
     return;
-  }
-  if (field === 'history-search') {
-    state.historyQuery = event.target.value;
-    updateHistoryResults();
   }
 }
 
@@ -3897,12 +4585,15 @@ function handleChange(event) {
   }
   if (target.dataset.filter === 'map-severity') {
     state.filters.mapSeverity = target.value;
-    repaint(renderMapView(), false);
+    updateMapSide();
     return;
   }
   if (target.dataset.filter === 'map-dept') {
     state.filters.mapDept = target.value;
-    repaint(renderMapView(), false);
+    updateMapSide();
+  }
+  if (target.id === 'sim-interval') {
+    state.simulation.interval = clamp(Number(target.value) || 15, 5, 3600);
   }
 }
 

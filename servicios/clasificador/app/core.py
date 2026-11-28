@@ -69,6 +69,14 @@ class ClienteCore:
         except ErrorCore:
             return False
 
+    async def salud_detalle(self) -> dict:
+        """Detalle del motor C++ (mapa, auditoría y simulación) para /salud."""
+        try:
+            datos = await self._solicitar("GET", "/api/salud", timeout=3.0)
+            return datos if isinstance(datos, dict) else {}
+        except ErrorCore:
+            return {}
+
     async def listar_colas(self) -> list[dict]:
         datos = await self._solicitar("GET", "/api/colas")
         return datos.get("emergencias", []) if isinstance(datos, dict) else []
@@ -104,9 +112,6 @@ class ClienteCore:
             json={"departamento": departamento, "atendida": atendida},
         )
 
-    async def obtener_mapa(self) -> dict:
-        return await self._solicitar("GET", "/api/mapa")
-
     async def listar_unidades(self) -> list[dict]:
         datos = await self._solicitar("GET", "/api/unidades")
         return datos.get("unidades", []) if isinstance(datos, dict) else []
@@ -121,3 +126,117 @@ class ClienteCore:
 
     async def reiniciar(self) -> dict:
         return await self._solicitar("POST", "/api/operaciones/reiniciar")
+
+    # ------------------------------------------------------------------
+    # Mapa, simulación y flota
+    # ------------------------------------------------------------------
+    async def obtener_mapa(self) -> dict:
+        return await self._solicitar("GET", "/api/mapa", timeout=45.0)
+
+    async def simulacion_paso(self, cantidad: int = 1, zona: str = "") -> dict:
+        return await self._solicitar(
+            "POST", "/api/simulacion/paso", json={"cantidad": cantidad, "zona": zona}
+        )
+
+    async def simulacion_iniciar(self, intervalo_seg: int = 15) -> dict:
+        return await self._solicitar(
+            "POST", "/api/simulacion/iniciar", json={"intervalo_seg": intervalo_seg}
+        )
+
+    async def simulacion_detener(self) -> dict:
+        return await self._solicitar("POST", "/api/simulacion/detener")
+
+    async def simulacion_estado(self) -> dict:
+        return await self._solicitar("GET", "/api/simulacion/estado")
+
+    async def regenerar_flota(
+        self, por_departamento: int = 3, persistir: bool = True
+    ) -> dict:
+        return await self._solicitar(
+            "POST",
+            "/api/flota/regenerar",
+            json={"por_departamento": por_departamento, "persistir": persistir},
+        )
+
+    async def inicializar_operacion(
+        self, unidades_por_departamento: int = 3, emergencias_iniciales: int = 10
+    ) -> dict:
+        return await self._solicitar(
+            "POST",
+            "/api/operaciones/inicializar",
+            json={
+                "unidades_por_departamento": unidades_por_departamento,
+                "emergencias_iniciales": emergencias_iniciales,
+            },
+        )
+
+    # ------------------------------------------------------------------
+    # Auditoría PostgreSQL
+    # ------------------------------------------------------------------
+    async def auditoria(
+        self,
+        tipo: str | None = None,
+        entidad: str | None = None,
+        entidad_id: str | None = None,
+        q: str | None = None,
+        limite: int = 50,
+        desplazamiento: int = 0,
+    ) -> dict:
+        params: dict[str, Any] = {"limite": limite, "desplazamiento": desplazamiento}
+        if tipo:
+            params["tipo"] = tipo
+        if entidad:
+            params["entidad"] = entidad
+        if entidad_id:
+            params["entidad_id"] = entidad_id
+        if q:
+            params["q"] = q
+        return await self._solicitar("GET", "/api/auditoria", params=params)
+
+    async def auditoria_resumen(self) -> dict:
+        return await self._solicitar("GET", "/api/auditoria/resumen")
+
+    async def auditoria_csv(
+        self,
+        tipo: str | None = None,
+        entidad: str | None = None,
+        entidad_id: str | None = None,
+        q: str | None = None,
+    ) -> str:
+        params = {k: v for k, v in {
+            "tipo": tipo, "entidad": entidad, "entidad_id": entidad_id, "q": q
+        }.items() if v}
+        url = f"{self.base_url}/api/auditoria/export.csv"
+        try:
+            async with httpx.AsyncClient(timeout=45.0) as cliente:
+                respuesta = await cliente.get(url, params=params)
+        except httpx.HTTPError as exc:
+            raise ErrorCore(503, f"No se pudo conectar con el motor C++: {exc}") from exc
+        if respuesta.status_code >= 400:
+            raise ErrorCore(respuesta.status_code, respuesta.text[:400].strip())
+        return respuesta.text
+
+    # ------------------------------------------------------------------
+    # Encuestas (árbol binario de búsqueda en el motor C++)
+    # ------------------------------------------------------------------
+    async def encuestas(self) -> dict:
+        return await self._solicitar("GET", "/api/encuestas")
+
+    async def encuestas_rango(self, minimo: int, maximo: int) -> dict:
+        return await self._solicitar(
+            "GET", "/api/encuestas/rango", params={"min": minimo, "max": maximo}
+        )
+
+    async def crear_encuesta(self, datos: dict) -> dict:
+        return await self._solicitar("POST", "/api/encuestas", json=datos)
+
+    async def regenerar_encuestas(self, cantidad: int = 25) -> dict:
+        return await self._solicitar(
+            "POST", "/api/encuestas/regenerar", json={"cantidad": cantidad}
+        )
+
+    async def eliminar_encuesta(self, identificador: str, calificacion: int | None = None) -> dict:
+        params = {"calificacion": calificacion} if calificacion is not None else None
+        return await self._solicitar(
+            "DELETE", f"/api/encuestas/{identificador}", params=params
+        )

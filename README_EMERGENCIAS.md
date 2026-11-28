@@ -34,8 +34,8 @@ whisper.cpp (whisper-server) <- audio
 
 - El panel usa el motor C++ por HTTP; no tiene cola ni datos simulados en el navegador.
 - La consola C++ es otro proceso y mantiene su propia instancia de colas.
-- El motor C++ registra al reportante con teléfono y coordenadas X/Y.
-- Las unidades se cargan desde `config/unidades.json`.
+- El motor C++ registra al reportante con teléfono y coordenadas lat/lng sobre Bogotá.
+- Las unidades se cargan desde `config/unidades.json` y PostgreSQL.
 
 ## Clasificación
 
@@ -244,15 +244,29 @@ Fuerza la carga del modelo de Laya en memoria.
 | `GET` | `/api/emergencias/{id}` | Detalle |
 | `POST` | `/api/emergencias/{id}/atender` | Atender en un departamento |
 | `PATCH` | `/api/emergencias/{id}` | Alternativa de atención |
-| `GET` | `/api/unidades` | Flota simulada |
+| `GET` | `/api/unidades` | Flota con zona y lat/lng |
 | `POST` | `/api/unidades` | Registrar una unidad desde el panel |
 | `POST` | `/api/unidades/{id}/liberar` | Liberar unidad |
+| `GET` | `/api/mapa` | Localidades, red vial y bbox de Bogotá |
+| `POST` | `/api/simulacion/paso` | Generar emergencias aleatorias |
+| `POST` | `/api/simulacion/iniciar` / `detener` | Generador automático |
+| `POST` | `/api/flota/regenerar` | Flota aleatoria por zona |
+| `POST` | `/api/operaciones/inicializar` | Reiniciar y sembrar flota + emergencias |
 | `POST` | `/api/operaciones/reiniciar` | Reiniciar colas y unidades |
+| `GET` | `/api/auditoria` | Eventos con filtros y paginación |
+| `GET` | `/api/auditoria/resumen` | Resumen por tipo |
+| `GET` | `/api/auditoria/export.csv` | Exportación CSV |
+| `GET` | `/api/encuestas` | ABB de satisfacción |
+| `GET` | `/api/encuestas/rango` | Búsqueda por rango |
+| `POST` | `/api/encuestas` | Insertar encuesta |
+| `POST` | `/api/encuestas/regenerar` | Generar muestras |
+| `DELETE` | `/api/encuestas/{id}` | Eliminar encuesta |
 
 La API `/api/...` la atiende el contenedor `core`, que ejecuta `ServicioOperaciones` sobre
-`GestorDepartamentos` y `GestorRecursos` en C++. Las unidades se cargan desde
-`config/unidades.json`; si el archivo está vacío, el mapa no inventa unidades. La consola C++
-es otro proceso y mantiene su propia instancia de colas.
+`GestorDepartamentos`, `GestorRecursos`, `GrafoVial` y `ArbolEncuestas` en C++. Las unidades
+se cargan desde `config/unidades.json` y se rehidratan de PostgreSQL; los reportes usan
+lat/lng reales de Bogotá. La consola C++ es otro proceso y mantiene su propia instancia de
+colas.
 
 ## Uso de la consola
 
@@ -267,7 +281,7 @@ es otro proceso y mantiene su propia instancia de colas.
 9. Listar micrófonos disponibles.
 
 Cada emergencia procesada muestra el texto o transcripción, severidad, departamentos,
-confianza, proveedor, modelo, teléfono del reportante y coordenadas X/Y.
+confianza, proveedor, modelo, teléfono del reportante y coordenadas lat/lng.
 
 ## Configuración
 
@@ -290,6 +304,10 @@ confianza, proveedor, modelo, teléfono del reportante y coordenadas X/Y.
 | `CORE_URL` | `http://127.0.0.1:9000` | URL del motor C++ usada por FastAPI |
 | `CPP_API_PORT` | `9000` | Puerto interno del motor C++ |
 | `UNIDADES_FILE` | `/app/config/unidades.json` | Archivo de unidades del motor C++ |
+| `MAPA_FILE` | `/app/config/mapa.json` | Mapa real de Bogotá |
+| `DATABASE_URL` | `postgresql://sge:sge@postgres:5432/sge` | PostgreSQL (vacío = sin auditoría) |
+| `SIMULACION_INICIAL` | `1` | Sembrar flota y emergencias al arrancar |
+| `CPP_API_PUERTO` | `9000` | Puerto del motor C++ en el host |
 | `CLASIFICADOR_PUERTO` | `8100` | Puerto del clasificador/panel en el host |
 | `CLASIFICADOR_URL` | `http://127.0.0.1:8100` | URL que usa la consola C++ |
 | `PANEL_DIR` | `/app/panel` | Carpeta del panel dentro del contenedor |
@@ -305,7 +323,7 @@ python -m venv .venv
 ```
 
 Las pruebas no descargan modelos ni llaman a OpenRouter: usan reglas, respuestas simuladas y
-un cliente Whisper falso. El resultado esperado es `47 passed`.
+un cliente Whisper falso. El resultado esperado es `53 passed`.
 
 ## Estructura nueva
 
@@ -360,9 +378,9 @@ scripts/...
   ffmpeg (la imagen oficial lo incluye con `--convert`).
 - **Los acentos se ven mal en Windows:** la consola configura UTF-8 al iniciar; si usas otra
   terminal, ejecuta `chcp 65001`.
-- **Teléfono y coordenadas X/Y:** son datos sintéticos generados en C++, no una
-  geolocalización real. Las coordenadas usan la clase `coordenadas` y se generan en una
-  cuadrícula simulada de 0 a 1000.
+- **Teléfono:** es un dato sintético generado en C++. **Coordenadas:** el panel envía
+  lat/lng reales; el motor las convierte a la cuadrícula interna 0–1000 y calcula la
+  localidad de Bogotá. La simulación también elige puntos dentro de localidades reales.
 
 ## Seguridad
 

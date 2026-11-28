@@ -9,7 +9,7 @@ from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .clasificacion import PROVEEDORES_VALIDOS, ServicioClasificacion
@@ -203,6 +203,11 @@ async def salud(
     estado_servicio = servicio.estado()
     whisper_listo = await whisper.salud()
     core_listo = await core.salud()
+    core_detalle = (
+        await core.salud_detalle()
+        if core_listo and hasattr(core, "salud_detalle")
+        else {}
+    )
     detalles: list[str] = []
 
     if not whisper_listo:
@@ -235,6 +240,9 @@ async def salud(
             "audio": whisper_listo,
             "colas": core_listo,
             "unidades": core_listo,
+            "mapa": bool(core_detalle.get("mapa", core_listo)),
+            "auditoria": core_detalle.get("auditoria"),
+            "simulacion": core_detalle.get("simulacion"),
         },
         detalle=" ".join(detalles) or None,
     )
@@ -398,14 +406,6 @@ async def actualizar_emergencia(
         raise _error_core(exc) from exc
 
 
-@app.get("/api/mapa")
-async def obtener_mapa(core: ClienteCore = Depends(obtener_core)):
-    try:
-        return await core.obtener_mapa()
-    except ErrorCore as exc:
-        raise _error_core(exc) from exc
-
-
 @app.get("/api/unidades")
 async def listar_unidades(core: ClienteCore = Depends(obtener_core)):
     try:
@@ -437,6 +437,163 @@ async def liberar_unidad(
 async def reiniciar_operaciones(core: ClienteCore = Depends(obtener_core)):
     try:
         return await core.reiniciar()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/mapa")
+async def obtener_mapa(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.obtener_mapa()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/simulacion/estado")
+async def estado_simulacion(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.simulacion_estado()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/simulacion/paso")
+async def paso_simulacion(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        cantidad = int(datos.get("cantidad", 1))
+        zona = str(datos.get("zona", ""))
+        return await core.simulacion_paso(cantidad, zona)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/simulacion/iniciar")
+async def iniciar_simulacion(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        intervalo = int(datos.get("intervalo_seg", 15))
+        return await core.simulacion_iniciar(intervalo)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/simulacion/detener")
+async def detener_simulacion(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.simulacion_detener()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/flota/regenerar")
+async def regenerar_flota(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.regenerar_flota(
+            int(datos.get("por_departamento", 3)),
+            bool(datos.get("persistir", True)),
+        )
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/operaciones/inicializar")
+async def inicializar_operacion(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.inicializar_operacion(
+            int(datos.get("unidades_por_departamento", 3)),
+            int(datos.get("emergencias_iniciales", 10)),
+        )
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/auditoria")
+async def listar_auditoria(
+    tipo: str | None = None,
+    entidad: str | None = None,
+    entidad_id: str | None = None,
+    q: str | None = None,
+    limite: int = 50,
+    desplazamiento: int = 0,
+    core: ClienteCore = Depends(obtener_core),
+):
+    try:
+        return await core.auditoria(tipo, entidad, entidad_id, q, limite, desplazamiento)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/auditoria/resumen")
+async def resumen_auditoria(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.auditoria_resumen()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/auditoria/export.csv")
+async def exportar_auditoria(
+    tipo: str | None = None,
+    entidad: str | None = None,
+    entidad_id: str | None = None,
+    q: str | None = None,
+    core: ClienteCore = Depends(obtener_core),
+):
+    try:
+        contenido = await core.auditoria_csv(tipo, entidad, entidad_id, q)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+    return Response(
+        content=contenido,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="auditoria-sge.csv"'},
+    )
+
+
+@app.get("/api/encuestas")
+async def listar_encuestas(core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.encuestas()
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.get("/api/encuestas/rango")
+async def encuestas_por_rango(
+    request: Request,
+    core: ClienteCore = Depends(obtener_core),
+):
+    try:
+        minimo = int(request.query_params.get("min", 1))
+        maximo = int(request.query_params.get("max", 5))
+        return await core.encuestas_rango(minimo, maximo)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/encuestas")
+async def crear_encuesta(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.crear_encuesta(datos)
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.post("/api/encuestas/regenerar")
+async def regenerar_encuestas(datos: dict, core: ClienteCore = Depends(obtener_core)):
+    try:
+        return await core.regenerar_encuestas(int(datos.get("cantidad", 25)))
+    except ErrorCore as exc:
+        raise _error_core(exc) from exc
+
+
+@app.delete("/api/encuestas/{identificador}")
+async def eliminar_encuesta(
+    identificador: str,
+    calificacion: int | None = None,
+    core: ClienteCore = Depends(obtener_core),
+):
+    try:
+        return await core.eliminar_encuesta(identificador, calificacion)
     except ErrorCore as exc:
         raise _error_core(exc) from exc
 

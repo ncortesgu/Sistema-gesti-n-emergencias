@@ -2,27 +2,31 @@
 
 Recibe reportes de emergencias **por texto o voz**, los clasifica automáticamente por
 **gravedad** y **organismo responsable**, y los encola en las **colas de prioridad** de cada
-departamento (`bomberos`, `policia`, `ambulancia`, `defensa_civil`).
+departamento (`bomberos`, `policia`, `ambulancia`, `defensa_civil`). Corre sobre un **mapa
+real de Bogotá** (localidades y red vial), asigna unidades por calles con **Dijkstra**,
+calcula encuestas de satisfacción con un **ABB** y audita todo en **PostgreSQL**.
 
 - **Manual de uso:** [`docs/MANUAL_USUARIO.md`](docs/MANUAL_USUARIO.md)
 - **Estructuras de datos (qué, por qué y cómo):** [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md)
+- **Mapa real:** [`docs/MAPA.md`](docs/MAPA.md)
+- **Auditoría PostgreSQL:** [`docs/AUDITORIA.md`](docs/AUDITORIA.md)
 - **Guía técnica:** [`README_EMERGENCIAS.md`](README_EMERGENCIAS.md)
 
 ---
 
 ## Estructuras de datos (requisito de la práctica)
 
-El proyecto integra **tres estructuras lineales**, elegidas cada una según el problema que
-resuelven:
+El proyecto integra las tres estructuras lineales de la práctica y suma tres estructuras
+no lineales que resuelven problemas reales del sistema:
 
 | # | Estructura | Implementación | Dónde está | Para qué sirve |
 |---|---|---|---|---|
-| 1 | **Cola (FIFO)** | `std::queue` | `include/service/ProcesadorEmergencias.h` | Cola de procesamiento de la **entrada de datos**: los reportes se clasifican en el orden en que llegaron. |
-| 2 | **Cola con prioridad** | `std::priority_queue` | `include/service/GestorDepartamentos.h` | Colas operativas **por departamento**: sale primero la emergencia más grave (severidad 1), no la más antigua. |
-| 3 | **Arreglo dinámico** | `Array` (JavaScript) | `Panel-de-Emergencias-Pixel/app.js` | **Historial de clasificaciones** del panel: crece con cada reporte y se recorta a 50 entradas en `localStorage`. |
-
-Complemento del mismo tipo en C++: `std::vector<Emergencia>` en `procesarTodas()`
-(arreglo dinámico con el lote de emergencias clasificadas).
+| 1 | **Cola (FIFO)** | `std::queue` | `include/service/ProcesadorEmergencias.h` | Entrada de reportes: se clasifican en el orden en que llegaron. |
+| 2 | **Cola con prioridad** | `std::priority_queue` | `include/service/GestorDepartamentos.h` | Colas por departamento: sale primero la emergencia más grave. |
+| 3 | **Arreglo dinámico** | `std::vector` | `include/service/ProcesadorEmergencias.h` | Lote de emergencias clasificadas (`procesarTodas`). |
+| 4 | **Árbol binario de búsqueda** | `ArbolEncuestas` (ABB) | `include/service/ArbolEncuestas.h` | Encuestas de satisfacción ordenadas por `(calificación, id)`; histograma, mínimo, máximo y rangos. |
+| 5 | **Grafo ponderado dirigido** | `GrafoVial` + Dijkstra | `include/service/GrafoVial.h` | Red vial real de Bogotá; ruta y ETA de la unidad que atiende. |
+| 6 | **Base de datos relacional** | PostgreSQL 16 | `db/init/` + `Auditoria` | Estado operativo y auditoría append-only con triggers y hash SHA-256. |
 
 ```
 Texto / Audio  →  (1) COLA FIFO (std::queue)        ProcesadorEmergencias.colaEntrada
@@ -31,7 +35,12 @@ Texto / Audio  →  (1) COLA FIFO (std::queue)        ProcesadorEmergencias.cola
                 (2) COLA CON PRIORIDAD (heap)       GestorDepartamentos.departamentos
                        │ atender
                        ▼
-                (3) ARREGLO DINÁMICO (Array JS)      state.history (historial)
+                (5) GRAFO VIAL + DIJKSTRA           GrafoVial / GestorRecursos
+                       │ ruta y ETA
+                       ▼
+                (6) POSTGRESQL                      sge.* + auditoria.eventos
+                       ▲
+                (4) ABB DE ENCUESTAS                ArbolEncuestas
 ```
 
 El detalle del **qué**, el **por qué**, el **cómo**, la complejidad y las alternativas
@@ -43,6 +52,8 @@ descartadas está en [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md).
 |---|---|
 | [`docs/MANUAL_USUARIO.md`](docs/MANUAL_USUARIO.md) | Manual de usuario: instalación, panel web, consola C++, API y problemas frecuentes. |
 | [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md) | Qué y por qué se eligió cada estructura de datos, y cómo se usa. |
+| [`docs/MAPA.md`](docs/MAPA.md) | Datos reales de Bogotá, zonas por departamento, grafo, Dijkstra y simulación. |
+| [`docs/AUDITORIA.md`](docs/AUDITORIA.md) | Esquema PostgreSQL, triggers, hash encadenado, consultas y API. |
 | [`README_EMERGENCIAS.md`](README_EMERGENCIAS.md) | Guía técnica de la integración con el clasificador y el panel. |
 | Documentación en línea del código | Comentarios `/** ... */` (estilo Doxygen) en las cabeceras C++ y JSDoc en `app.js`. |
 
@@ -73,43 +84,57 @@ y corrigió personalmente todo el material generado antes de incluirlo.
 ## Arquitectura
 
 ```
-Panel web (Panel-de-Emergencias-Pixel)      Consola C++
-        |  texto / audio / micrófono                |
+Panel web (Leaflet · Bogotá)                Consola C++
+        |  texto / audio / mapa                    |
         v                                          v
 FastAPI (servicios/clasificador)             ClienteClasificador
   |-- /panel/  -> sirve el panel             (consola independiente)
   |-- /clasificar / /procesar-audio
-  |-- /api/... -> proxy HTTP
+  |-- /api/... -> proxy HTTP (colas, mapa, auditoría, encuestas)
   |-- Laya local / Jev / reglas
         |
         v
 Motor C++ (core, src/ui/main_servidor.cpp)
   |-- ServicioOperaciones
   |-- GestorDepartamentos   (colas con prioridad)
-  |-- GestorRecursos / Unidad
+  |-- GrafoVial + Dijkstra  (red vial real de Bogotá)
+  |-- ArbolEncuestas        (ABB de satisfacción)
+  |-- SimuladorEmergencias  (reportes al azar por localidad)
+        |
+        +--> PostgreSQL 16
+               |-- sge.*              (estado operativo)
+               |-- auditoria.eventos  (append-only + triggers + hash)
         |
         v
 whisper.cpp (whisper-server) <- audio
 ```
 
-- El panel usa el motor C++ por HTTP; no tiene cola ni datos simulados en el navegador.
+- El panel usa el motor C++ por HTTP; no tiene cola, mapa ni historial simulados.
 - La consola C++ es otro proceso y mantiene su propia instancia de colas.
-- Las unidades se cargan desde `config/unidades.json`.
+- Las unidades se cargan desde `config/unidades.json` y se rehidratan de PostgreSQL.
+- Sin PostgreSQL el motor sigue operando en memoria; `/salud` lo informa.
 
 ## Componentes principales
 
 | Componente | Función |
 |---|---|
-| `src/model/` | Modelo de dominio: `Emergencia`, `Usuario`, `Unidad`, `coordenadas`. |
+| `src/model/` | Modelo de dominio: `Emergencia`, `Usuario`, `Unidad`, `Encuesta`, `ZonaCiudad`, `coordenadas`, `Ruta`. |
 | `src/service/GestorDepartamentos.*` | Colas con prioridad por departamento. |
 | `src/service/ProcesadorEmergencias.*` | Cola FIFO de entrada, clasificación y registro en las colas. |
-| `src/service/GestorRecursos.*` | Flota de unidades y asignación de la mejor unidad disponible. |
-| `src/service/ServicioOperaciones.*` | API de operación del motor C++ (colas, atenciones, unidades). |
+| `src/service/GestorRecursos.*` | Flota de unidades y asignación por ruta vial. |
+| `src/service/GrafoVial.*` | Grafo de la red vial, Dijkstra, Haversine y reconstrucción de rutas. |
+| `src/service/ZonasCiudad.*` | Localidades, point-in-polygon y conversión lat/lng ↔ cuadrícula. |
+| `src/service/ArbolEncuestas.*` | ABB de encuestas (insertar, buscar, rango, mínimo/máximo, eliminar). |
+| `src/service/SimuladorEmergencias.*` | Reportes aleatorios coherentes con las zonas. |
+| `src/service/Auditoria.*` | Persistencia y eventos en PostgreSQL (libpq, opcional). |
+| `src/service/ServicioOperaciones.*` | API de operación del motor (colas, atenciones, unidades, mapa, simulación). |
 | `src/ui/main_servidor.cpp` | Servidor HTTP del motor C++ (`/api/...`). |
 | `src/ui/main_emergencias.cpp` | Consola C++ con menú de texto, audio, micrófono y colas. |
+| `db/init/` | Esquema, triggers de auditoría y vistas de PostgreSQL. |
 | `servicios/clasificador/app/` | API FastAPI, proveedores (Laya, Jev, reglas), guardarraíles y proxy al motor C++. |
-| `Panel-de-Emergencias-Pixel/` | Panel web (HTML, CSS y JS) servido por FastAPI. |
-| `servicios/clasificador/pruebas/` | 47 pruebas automáticas sin descargar modelos ni llamar a OpenRouter. |
+| `Panel-de-Emergencias-Pixel/` | Panel web (HTML, CSS, JS y Leaflet) servido por FastAPI. |
+| `scripts/generar_mapa_bogota.py` | Genera `config/mapa.json` y el GeoJSON desde datos abiertos. |
+| `servicios/clasificador/pruebas/` | 53 pruebas automáticas sin descargar modelos ni llamar a OpenRouter. |
 
 ## Requisitos
 
@@ -122,7 +147,7 @@ whisper.cpp (whisper-server) <- audio
 
 ```powershell
 Copy-Item .env.example .env
-docker compose up -d --build whisper-modelos core whisper clasificador
+docker compose up -d --build postgres whisper-modelos core whisper clasificador
 docker compose ps
 curl.exe http://127.0.0.1:8100/salud
 ```
@@ -163,21 +188,37 @@ Todas las rutas se sirven en `http://localhost:8100`.
 | `GET` | `/api/emergencias` | Lista con filtros `estado` y `departamento`. |
 | `GET` | `/api/emergencias/{id}` | Detalle de una emergencia. |
 | `POST` | `/api/emergencias/{id}/atender` | Atiende en un departamento. |
-| `GET` | `/api/unidades` | Flota de unidades. |
-| `POST` | `/api/unidades` | Registra una unidad. |
+| `GET` | `/api/unidades` | Flota de unidades con zona y lat/lng. |
+| `POST` | `/api/unidades` | Registra una unidad (`lat`/`lng` o `x`/`y`). |
 | `POST` | `/api/unidades/{id}/liberar` | Libera una unidad. |
+| `GET` | `/api/mapa` | Nodos, aristas, bbox, zonas e instalaciones reales. |
+| `GET` | `/api/simulacion/estado` | Estado de la simulación. |
+| `POST` | `/api/simulacion/paso` | Genera `{cantidad}` emergencias al azar. |
+| `POST` | `/api/simulacion/iniciar` | Inicia generación automática cada `{intervalo_seg}`. |
+| `POST` | `/api/simulacion/detener` | Detiene la generación automática. |
+| `POST` | `/api/flota/regenerar` | Flota aleatoria dentro de las zonas. |
+| `POST` | `/api/operaciones/inicializar` | Reinicia y siembra flota + emergencias. |
 | `POST` | `/api/operaciones/reiniciar` | Borra las colas y recarga las unidades. |
+| `GET` | `/api/auditoria` | Eventos de auditoría con filtros y paginación. |
+| `GET` | `/api/auditoria/resumen` | Totales por tipo y último evento. |
+| `GET` | `/api/auditoria/export.csv` | Exporta la auditoría filtrada. |
+| `GET` | `/api/encuestas` | ABB completo: histograma, mínimo, máximo y lista. |
+| `GET` | `/api/encuestas/rango?min=&max=` | Búsqueda podada del ABB. |
+| `POST` | `/api/encuestas` | Inserta una encuesta. |
+| `POST` | `/api/encuestas/regenerar` | Regenera N encuestas sintéticas. |
+| `DELETE` | `/api/encuestas/{id}` | Elimina una encuesta del ABB. |
 
-Ejemplo de reporte:
+Ejemplo de reporte con ubicación real:
 
 ```powershell
 curl.exe -X POST http://127.0.0.1:8100/api/emergencias `
   -H "Content-Type: application/json" `
-  -d '{"texto":"Se esta incendiando un apartamento y hay una persona atrapada","severidad":1,"departamentos":["bomberos","ambulancia"],"x":640,"y":310}'
+  -d '{"texto":"Se esta incendiando un apartamento y hay una persona atrapada","severidad":1,"departamentos":["bomberos","ambulancia"],"lat":4.6483,"lng":-74.0833,"zona":"teusaquillo"}'
 ```
 
-La API de clasificación **no devuelve teléfono ni coordenadas**: esos datos se generan en el
-motor C++ al encolar la emergencia, en una cuadrícula sintética de 0 a 1000.
+La API de clasificación **no devuelve teléfono ni coordenadas**: el panel envía `lat/lng` al
+motor al encolar y el motor calcula `x/y` sobre la cuadrícula interna de 0 a 1000, la
+localidad y los departamentos de la zona.
 
 ## Configuración
 
@@ -193,11 +234,32 @@ motor C++ al encolar la emergencia, en una cuadrícula sintética de 0 a 1000.
 | `WHISPER_LANGUAGE` | `es` | Idioma de whisper.cpp. |
 | `CORE_URL` | `http://127.0.0.1:9000` | URL del motor C++ usada por FastAPI. |
 | `CPP_API_PORT` | `9000` | Puerto interno del motor C++. |
+| `CPP_API_PUERTO` | `9000` | Puerto del motor C++ publicado en el host. |
 | `UNIDADES_FILE` | `/app/config/unidades.json` | Flota de unidades que carga el motor C++. |
+| `MAPA_FILE` | `/app/config/mapa.json` | Mapa real (nodos, aristas, zonas, bbox). |
+| `POSTGRES_DB` | `sge` | Base de datos. |
+| `POSTGRES_USER` | `sge` | Usuario de PostgreSQL. |
+| `POSTGRES_PASSWORD` | `sge` | Contraseña de PostgreSQL. |
+| `POSTGRES_PUERTO` | `5432` | Puerto de PostgreSQL en el host. |
+| `DATABASE_URL` | `postgresql://sge:sge@postgres:5432/sge` | Conexión a PostgreSQL. Vacía = sin auditoría. |
+| `SIMULACION_INICIAL` | `1` | Sembrar flota y emergencias al arrancar. |
+| `UNIDADES_POR_DEPARTAMENTO` | `3` | Unidades iniciales por departamento. |
+| `EMERGENCIAS_INICIALES` | `10` | Emergencias iniciales de la simulación. |
 | `WITH_LAYA` | `1` | `0` para una imagen sin Laya (solo Jev/reglas). |
 | `CLASIFICADOR_PUERTO` | `8100` | Puerto del clasificador en el host. |
 | `CLASIFICADOR_URL` | `http://127.0.0.1:8100` | URL que usa la consola C++. |
 | `PANEL_DIR` | `/app/panel` | Carpeta del panel dentro del contenedor. |
+
+## PostgreSQL
+
+```powershell
+docker compose up -d postgres core
+docker compose exec postgres psql -U sge -d sge -c "SELECT * FROM auditoria.vista_eventos LIMIT 5;"
+```
+
+El esquema se crea la primera vez con los scripts de `db/init/`. La auditoría es
+**append-only**, con triggers y hash SHA-256 encadenado. Detalle completo en
+[`docs/AUDITORIA.md`](docs/AUDITORIA.md).
 
 ## Pruebas automáticas
 
@@ -207,8 +269,13 @@ python -m pytest
 python -m ruff check app pruebas
 ```
 
-Resultado esperado: `47 passed` y `All checks passed!`. Las pruebas no descargan Laya ni
-llaman a OpenRouter: usan reglas, proveedores simulados y un Whisper falso.
+Resultado esperado: `53 passed` y `All checks passed!`. Las pruebas no descargan Laya ni
+llaman a OpenRouter: usan reglas, proveedores simulados y un Whisper falso. En C++:
+
+```powershell
+.\build\pruebas_grafo.exe
+.\build\pruebas_zonas.exe
+```
 
 ## Clasificación
 
@@ -227,8 +294,14 @@ llaman a OpenRouter: usan reglas, proveedores simulados y un Whisper falso.
 - **Laya tarda la primera vez:** está descargando el checkpoint; llama a `POST /calentar`.
 - **Jev responde 401/402:** revisa `OPENROUTER_API_KEY` y el saldo de OpenRouter.
 - **El micrófono del panel no funciona:** ábrelo por `http://localhost:8100/` o por HTTPS.
-- **No hay unidades en el mapa:** `config/unidades.json` está vacío; regístralas desde el
-  panel. El mapa no inventa posiciones.
+- **No hay unidades en el mapa:** usa **Regenerar flota** en el mapa o revisa
+  `config/unidades.json`.
+- **El mapa queda sin fondo:** no hay internet para las teselas de OpenStreetMap; las
+  localidades, vías y marcadores siguen funcionando.
+- **`/salud` muestra `auditoria.conectada: false`:** PostgreSQL no está arriba o
+  `DATABASE_URL` es incorrecta. Ejecuta `docker compose up -d postgres`.
+- **La auditoría no crece:** revisa `docker compose logs core`; el motor funciona en modo
+  memoria si libpq no está disponible.
 
 La lista completa está en el [manual de usuario](docs/MANUAL_USUARIO.md).
 

@@ -52,12 +52,19 @@ class GestorRecursos {
         // sobrecargas antiguas de asignarUnidad no la usan.
         const GrafoVial *mapa = nullptr;
 
+        // Radio de enganche de un punto a la red vial. La ciudad usa un radio más
+        // amplio que el valor de laboratorio de RADIO_ENGANCHE_KM.
+        double radioEngancheKm = RADIO_ENGANCHE_KM;
+
     public:
         // Constructor
         GestorRecursos();
 
         // Fija (o quita con nullptr) la red vial que usa asignarUnidadVial.
         void setMapa(const GrafoVial *nuevoMapa);
+
+        // Ajusta el radio con el que un punto se engancha a la red vial.
+        void setRadioEnganche(double km);
 
         // Métodos principales
 
@@ -88,6 +95,10 @@ class GestorRecursos {
         ResultadoAsignacion asignarUnidadVial(Usuario& usuario, std::string& idUnidad,
                                               Ruta& ruta, double& etaMin);
         bool liberarUnidad(std::string& idUnidad);
+
+        // Marca una unidad como asignada o libre sin pasar por una atención (se usa
+        // al rehidratar el estado desde PostgreSQL).
+        bool marcarAsignada(const std::string& idUnidad, bool asignada);
 
         // MǸtodos para consultar el estado de las unidades
         int unidadesDisponibles(const std::string& departamento) const;

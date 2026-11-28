@@ -36,7 +36,7 @@ El sistema tiene dos interfaces:
 
 ```powershell
 Copy-Item .env.example .env
-docker compose up -d --build whisper-modelos core whisper clasificador
+docker compose up -d --build postgres whisper-modelos core whisper clasificador
 docker compose ps
 ```
 
@@ -88,15 +88,17 @@ En otra terminal, el motor C++ con las colas:
 El panel se sirve desde el propio clasificador: la raíz (`http://localhost:8100/`) redirige
 a `/panel/`. Todas las llamadas van al mismo origen, así que no hay problemas de CORS.
 
-Barra lateral (5 secciones):
+Barra lateral (6 secciones + configuración):
 
 | Sección | Para qué sirve |
 |---|---|
-| **Estado** | Semáforo de salud: clasificador, audio, colas y unidades. Botón de precalentar Laya. |
-| **Ingreso** | Reportar una emergencia por texto, audio o micrófono. |
+| **Estado** | Semáforo de salud: clasificador, audio, colas, mapa, auditoría y simulación. |
+| **Ingreso** | Reportar una emergencia por texto, audio o micrófono y ubicarla en el mapa. |
 | **Colas** | Cola operativa por departamento, ordenada por prioridad. Botón «Atender». |
-| **Mapa** | Cuadrícula X/Y (0–1000) con los reportes y las unidades. |
-| **Historial** | Clasificaciones guardadas en este navegador. |
+| **Mapa** | Mapa real de Bogotá: localidades, vías, rutas Dijkstra, simulación y flota. |
+| **Encuestas** | ABB de satisfacción: histograma, mínimo/máximo, rangos y CRUD. |
+| **Auditoría** | Registro PostgreSQL append-only de todo lo que ocurre. |
+| **Configuración** | API, proveedor, refresco, audio y registro de unidades. |
 
 ### 3.1 Reportar una emergencia (Ingreso)
 
@@ -105,8 +107,9 @@ Barra lateral (5 secciones):
    - **Texto**: escriba el relato (mínimo 3 caracteres, máximo 4000).
    - **Audio**: suba un archivo (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.flac`, `.webm`, `.aac`)
      o use el **micrófono** (grabe hasta 120 s).
-3. Opcional: indique las **coordenadas X/Y** (enteros entre 0 y 1000). Si no las escribe,
-   el sistema genera una ubicación sintética.
+3. Opcional: haz clic en el **mapa real** de la barra lateral. El panel muestra la latitud,
+   la longitud, la localidad y los departamentos que operan allí. Si no seleccionas un punto,
+   la emergencia queda sin ubicación y no se le puede asignar una ruta vial.
 4. Pulse **Clasificar**. El sistema devuelve severidad, departamentos, confianza e informe.
 5. Revise el resultado:
    - Si aparece el aviso **«Revisión humana recomendada»**, la confianza fue baja: confirme
@@ -127,35 +130,46 @@ Barra lateral (5 secciones):
   La emergencia desaparece de la vista cuando **todos** sus departamentos la atienden.
 - **Detalle**: abre la ficha completa de la emergencia.
 
-### 3.3 Mapa operativo (Mapa)
+### 3.3 Mapa real de Bogotá (Mapa)
 
-- Cuadrícula normalizada de **0 a 1000** en X e Y.
-- Marcadores de emergencias (ordenados por severidad) y marcadores azules de unidades.
+- Localidades reales y red vial arterial (Datos Abiertos Bogotá). Las teselas de
+  OpenStreetMap son opcionales.
+- Marcadores de emergencia por severidad, unidades y **ruta Dijkstra** con ETA.
 - Filtros de severidad y departamento: solo cambian la vista, no las colas reales.
-- Al hacer clic en una unidad se abre su ficha (ID, departamento, estado, coordenadas).
+- Panel **Simulación**: iniciar/detener, generar un lote, regenerar la flota y reiniciar la
+  operación completa.
+- Panel **Zonas**: cuántas emergencias hay en cada localidad y qué departamentos operan.
+- Al hacer clic en una unidad se abre su ficha (ID, departamento, estado, zona y lat/lng).
 
-### 3.4 Historial (Historial)
+### 3.4 Encuestas (Encuestas)
 
-- Lista las clasificaciones guardadas **en este navegador** (no en el servidor).
-- Búsqueda por ID, texto o departamento.
-- Acciones por registro: **Ver** (detalle), **Reutilizar** (vuelve al ingreso con los datos
-  cargados) y **Eliminar**.
-- **Vaciar historial** borra todo el historial local. Esta acción no se puede deshacer.
-- Se conservan hasta **50** clasificaciones; las más antiguas se descartan solas.
+- Histograma de 1★ a 5★ calculado desde el ABB del motor.
+- Tarjetas de **peor** y **mejor** encuesta (mínimo y máximo del árbol).
+- Filtros rápidos por rango (todas, críticas 1–2★, regulares 3★, positivas 4–5★).
+- Formulario para insertar una encuesta y botón para eliminar.
+- **Generar muestras** reemplaza el árbol por 25 encuestas sintéticas.
 
-### 3.5 Configuración (enlace ⚙)
+### 3.5 Auditoría (Auditoría)
+
+- Registro **append-only** en PostgreSQL: cada emergencia, atención, unidad, encuesta y
+  evento de simulación queda guardado.
+- Filtros por tipo, entidad, ID y texto; paginación y detalle JSON.
+- **Exportar CSV** descarga hasta 5000 eventos con los filtros actuales.
+- La tabla no se puede editar ni borrar desde la aplicación; los triggers lo impiden.
+
+### 3.6 Configuración (enlace ⚙)
 
 - **Conexión**: URL base de la API y rutas. Normalmente se deja vacío porque el panel usa el
   mismo origen.
 - **Proveedor**: `laya` (local), `jev` (OpenRouter) o `reglas` (respaldo determinista).
 - **Refresco de colas**: cada cuántos segundos se actualizan las colas (10, 12 o 15).
 - **Límite de audio**: tamaño máximo del archivo (10, 15, 25 o 30 MB).
-- **Unidades**: alta de unidades con ID, departamento, coordenadas, efectividad y
-  velocidad. Se guardan en `config/unidades.json` y el motor las carga al arrancar.
-- **Historial**: se puede vaciar desde aquí.
+- **Unidades**: alta con ID, departamento, latitud, longitud, efectividad y velocidad. Se
+  guardan en `config/unidades.json` y en PostgreSQL.
+- **Auditoría**: acceso directo y exportación; ya no hay historial en `localStorage`.
 
-> Para que aparezcan unidades en el mapa, registre la flota real en
-> `config/unidades.json`. Si el archivo está vacío, el mapa **no inventa** posiciones.
+> Para que aparezcan unidades en el mapa, usa **Regenerar flota** o registra unidades con
+> coordenadas dentro de Bogotá.
 
 ---
 
@@ -227,10 +241,23 @@ Todas las rutas se sirven en `http://localhost:8100`.
 | `GET` | `/api/emergencias/{id}` | Detalle de una emergencia. |
 | `POST` | `/api/emergencias/{id}/atender` | Atiende en un departamento (`departamento`, `atendida`). |
 | `PATCH` | `/api/emergencias/{id}` | Alternativa de atención. |
-| `GET` | `/api/unidades` | Flota de unidades. |
+| `GET` | `/api/unidades` | Flota de unidades con zona y lat/lng. |
 | `POST` | `/api/unidades` | Registra una unidad. |
 | `POST` | `/api/unidades/{id}/liberar` | Libera una unidad. |
+| `GET` | `/api/mapa` | Localidades, red vial, bbox e instalaciones. |
+| `POST` | `/api/simulacion/paso` | Genera emergencias al azar. |
+| `POST` | `/api/simulacion/iniciar` / `detener` | Controla el generador automático. |
+| `POST` | `/api/flota/regenerar` | Flota aleatoria por zona. |
+| `POST` | `/api/operaciones/inicializar` | Reinicia y siembra flota + emergencias. |
 | `POST` | `/api/operaciones/reiniciar` | Borra las colas y recarga las unidades. |
+| `GET` | `/api/auditoria` | Eventos con filtros y paginación. |
+| `GET` | `/api/auditoria/resumen` | Resumen por tipo. |
+| `GET` | `/api/auditoria/export.csv` | Exportación CSV. |
+| `GET` | `/api/encuestas` | ABB: histograma, extremos y lista. |
+| `GET` | `/api/encuestas/rango?min=&max=` | Búsqueda por rango. |
+| `POST` | `/api/encuestas` | Inserta una encuesta. |
+| `POST` | `/api/encuestas/regenerar` | Genera N encuestas. |
+| `DELETE` | `/api/encuestas/{id}` | Elimina una encuesta. |
 
 ### Ejemplos
 
@@ -238,7 +265,7 @@ Todas las rutas se sirven en `http://localhost:8100`.
 # Reportar una emergencia
 curl.exe -X POST http://127.0.0.1:8100/api/emergencias `
   -H "Content-Type: application/json" `
-  -d '{"texto":"Se esta incendiando un apartamento y hay una persona atrapada","severidad":1,"departamentos":["bomberos","ambulancia"],"x":640,"y":310}'
+  -d '{"texto":"Se esta incendiando un apartamento y hay una persona atrapada","severidad":1,"departamentos":["bomberos","ambulancia"],"lat":4.6483,"lng":-74.0833,"zona":"teusaquillo"}'
 
 # Atender en bomberos
 curl.exe -X POST http://127.0.0.1:8100/api/emergencias/EMG-1001/atender `
@@ -257,7 +284,9 @@ curl.exe -X POST http://127.0.0.1:8100/api/emergencias/EMG-1001/atender `
 | `laya_listo: false` | El modelo se está descargando/cargando | Espere o llame `POST /calentar` |
 | Clasificación incorrecta | El modelo interpretó mal el relato | Use el botón de reporte y marque para revisión humana |
 | El micrófono no funciona | Navegador sin permiso o página en HTTP | Use `localhost` o HTTPS y acepte el permiso |
-| No hay unidades en el mapa | `config/unidades.json` vacío | Registre unidades desde el panel o edite el archivo y reinicie `core` |
+| No hay unidades en el mapa | Flota vacía | Use **Regenerar flota** en el mapa o registre unidades |
+| El mapa no muestra fondo | Sin internet para OSM | Las localidades y vías locales siguen visibles |
+| `auditoria.conectada: false` | PostgreSQL caído o sin `DATABASE_URL` | `docker compose up -d postgres` y revise `logs core` |
 | La consola no conecta | URL del clasificador incorrecta | Verifique `CLASIFICADOR_URL` en `.env` |
 | Jev responde 401/402 | Clave o saldo de OpenRouter | Revise `OPENROUTER_API_KEY` y el saldo |
 | Se ven acentos raros en la terminal | Codificación de la consola | `chcp 65001` o use Windows Terminal |

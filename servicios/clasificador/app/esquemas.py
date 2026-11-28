@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -57,13 +57,15 @@ class RespuestaSalud(BaseModel):
     modelo_laya: str
     modelo_jev: str
     modelo: str | None = None
-    checks: dict[str, bool] | None = None
+    checks: dict[str, Any] | None = None
     detalle: str | None = None
 
 
 class Ubicacion(BaseModel):
-    x: int = Field(ge=0, le=1000)
-    y: int = Field(ge=0, le=1000)
+    x: int | None = Field(default=None, ge=0, le=1000)
+    y: int | None = Field(default=None, ge=0, le=1000)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
 
 
 class ClasificacionEntrante(BaseModel):
@@ -92,6 +94,9 @@ class NuevaEmergencia(BaseModel):
     fecha: str | None = None
     x: int | None = Field(default=None, ge=0, le=1000)
     y: int | None = Field(default=None, ge=0, le=1000)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
+    zona: str | None = None
     ubicacion: Ubicacion | None = None
 
 

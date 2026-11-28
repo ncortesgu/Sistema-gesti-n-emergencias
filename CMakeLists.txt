@@ -36,9 +36,13 @@ add_library(emergencias_core STATIC
     src/model/unidad.cpp
     src/model/emergencia.cpp
     src/model/Encuesta.cpp
+    src/model/ZonaCiudad.cpp
     src/service/GestorDepartamentos.cpp
     src/service/GestorRecursos.cpp
     src/service/GrafoVial.cpp
+    src/service/ZonasCiudad.cpp
+    src/service/SimuladorEmergencias.cpp
+    src/service/Auditoria.cpp
     src/service/ClienteClasificador.cpp
     src/service/GeneradorDatos.cpp
     src/service/ProcesadorEmergencias.cpp
@@ -60,6 +64,28 @@ target_link_libraries(emergencias_core
         nlohmann_json::nlohmann_json
 )
 
+# Auditoría PostgreSQL (libpq). Si no está instalada, el motor compila igual y
+# funciona en modo sin base de datos; Docker siempre la instala.
+if(WIN32)
+    # En Windows, la libpq de algunas distribuciones (Strawberry) exporta sus
+    # propios símbolos pthread y puede chocar con el runtime de std::thread.
+    # Docker (Linux) la habilita por defecto; localmente se puede activar a mano.
+    option(SGE_CON_POSTGRES "Habilitar auditoría PostgreSQL con libpq" OFF)
+else()
+    option(SGE_CON_POSTGRES "Habilitar auditoría PostgreSQL con libpq" ON)
+endif()
+if(SGE_CON_POSTGRES)
+    find_package(PostgreSQL QUIET)
+    if(PostgreSQL_FOUND)
+        target_compile_definitions(emergencias_core PUBLIC SGE_CON_POSTGRES)
+        target_include_directories(emergencias_core PUBLIC ${PostgreSQL_INCLUDE_DIRS})
+        target_link_libraries(emergencias_core PUBLIC ${PostgreSQL_LIBRARIES})
+        message(STATUS "Auditoría PostgreSQL habilitada (libpq).")
+    else()
+        message(STATUS "libpq no encontrada: auditoría PostgreSQL desactivada.")
+    endif()
+endif()
+
 if(WIN32)
     target_link_libraries(emergencias_core PUBLIC ws2_32 ole32 uuid winmm)
 else()
@@ -70,7 +96,7 @@ endif()
 if(MSVC)
     target_compile_options(emergencias_core PRIVATE /utf-8 /W3)
 else()
-    target_compile_options(emergencias_core PRIVATE -Wall -Wextra)
+    target_compile_options(emergencias_core PRIVATE -Wall -Wextra -g)
 endif()
 
 add_executable(demo_colas main.cpp)
@@ -82,6 +108,9 @@ target_link_libraries(sistema_emergencias PRIVATE emergencias_core)
 
 add_executable(servidor_emergencias src/ui/main_servidor.cpp)
 target_link_libraries(servidor_emergencias PRIVATE emergencias_core)
+if(NOT MSVC)
+    target_compile_options(servidor_emergencias PRIVATE -g)
+endif()
 
 if(MSVC)
     target_compile_options(demo_colas PRIVATE /utf-8)
@@ -103,6 +132,14 @@ if(MSVC)
 endif()
 enable_testing()
 add_test(NAME pruebas_grafo COMMAND pruebas_grafo)
+
+# Pruebas del mapa real de Bogotá y de la simulación (sin PostgreSQL ni red).
+add_executable(pruebas_zonas src/ui/pruebas_zonas.cpp)
+target_link_libraries(pruebas_zonas PRIVATE emergencias_core)
+if(MSVC)
+    target_compile_options(pruebas_zonas PRIVATE /utf-8)
+endif()
+add_test(NAME pruebas_zonas COMMAND pruebas_zonas)
 
 # ============================================================
 # Módulo de Encuestas de Satisfacción (árbol de búsqueda binaria)

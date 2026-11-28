@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <ctime>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <limits>
+#include <sstream>
 
 using json = nlohmann::json;
 
@@ -17,9 +22,36 @@ const std::vector<std::string> DEPARTAMENTOS = {
     "defensa_civil",
 };
 
+// En una ciudad densa un punto puede estar a más de 150 m de una vía arterial
+// (el valor de laboratorio de RADIO_ENGANCHE_KM). Se usa un radio urbano mayor.
+constexpr double RADIO_ENGANCHE_CIUDAD_KM = 0.350;
+
+const char *PREFIJO_DEPARTAMENTO(const std::string &departamento) {
+    if (departamento == "bomberos") return "BOM";
+    if (departamento == "policia") return "POL";
+    if (departamento == "ambulancia") return "AMB";
+    return "DC";
+}
+
 bool esNumero(const json &valor) {
     return valor.is_number_integer() || valor.is_number_unsigned() ||
            valor.is_number_float();
+}
+
+std::string fechaHoraDesdeEpoch(long long segundos) {
+    if (segundos <= 0) {
+        return "";
+    }
+    const std::time_t tiempo = static_cast<std::time_t>(segundos);
+    std::tm desglose{};
+#ifdef _WIN32
+    localtime_s(&desglose, &tiempo);
+#else
+    localtime_r(&tiempo, &desglose);
+#endif
+    std::ostringstream salida;
+    salida << std::put_time(&desglose, "%Y-%m-%d %H:%M:%S");
+    return salida.str();
 }
 
 // ---- Lectura del mapa (config/mapa.json) ----
@@ -47,23 +79,19 @@ int aCuadricula(double fraccion) {
 }
 
 // Construye el grafo a partir del JSON del mapa y devuelve la descripción
-// normalizada que se expone en GET /api/mapa. Lanza std::invalid_argument si hay
-// datos inválidos.
+// normalizada que se expone en GET /api/mapa.
 //
 // Formato: {"nodos": [{"lat", "lng", "nombre"?}],
 //           "aristas": [{"a", "b", "km"?, "geometria"?: [[lat, lng], ...],
 //                        "doble_sentido"? (true), "vel_max_kmh"? (0 = sin límite)}],
 //           "bbox"?: {"norte", "sur", "oeste", "este"},
 //           "instalaciones"?: [{"nombre", "tipo", "lat", "lng", ...}]}
-// `a` y `b` son posiciones en la lista de nodos. La cuadrícula 0-1000 se calcula
-// así: x = (lng - oeste) / (este - oeste) * 1000, y = (norte - lat) / (norte - sur) * 1000.
 json construirMapa(const json &datos, GrafoVial &grafo) {
     if (!datos.is_object() || !datos.contains("nodos") || !datos["nodos"].is_array() ||
         datos["nodos"].empty()) {
         throw std::invalid_argument("El mapa necesita una lista 'nodos' con al menos un nodo.");
     }
 
-    // 1) Nodos: se leen todos primero para poder calcular la zona.
     const json &listaNodos = datos["nodos"];
     std::vector<std::string> nombres;
     std::vector<double> latitudes;
@@ -88,7 +116,6 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         maxLng = std::max(maxLng, lng);
     }
 
-    // 2) Zona: la del archivo si es válida; si no, la que abarcan los nodos más un margen.
     double norte = 0.0, sur = 0.0, oeste = 0.0, este = 0.0;
     bool zonaValida = false;
     if (datos.contains("bbox") && datos["bbox"].is_object()) {
@@ -112,20 +139,18 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         este = maxLng + margenLng;
     }
 
-    // 3) Grafo: nodos con su posición en la cuadrícula 0-1000 y escala en km.
     for (std::size_t i = 0; i < nombres.size(); ++i) {
         const int x = aCuadricula((longitudes[i] - oeste) / (este - oeste));
         const int y = aCuadricula((norte - latitudes[i]) / (norte - sur));
         grafo.agregarNodo(nombres[i], latitudes[i], longitudes[i], x, y);
     }
-    grafo.definirZona(norte, sur, oeste, este); // para medir distancias con Haversine
+    grafo.definirZona(norte, sur, oeste, este);
     const double latMedia = (norte + sur) / 2.0;
     const double lngMedia = (este + oeste) / 2.0;
     grafo.definirEscalaCuadricula(
         GrafoVial::distanciaHaversineKm(latMedia, oeste, latMedia, este) / 1000.0,
         GrafoVial::distanciaHaversineKm(sur, lngMedia, norte, lngMedia) / 1000.0);
 
-    // 4) Calles.
     if (datos.contains("aristas")) {
         if (!datos["aristas"].is_array()) {
             throw std::invalid_argument("'aristas' debe ser una lista.");
@@ -180,7 +205,6 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         }
     }
 
-    // 5) Instalaciones (hospitales, estaciones, bases): solo se validan y se exponen.
     json instalaciones = json::array();
     if (datos.contains("instalaciones")) {
         if (!datos["instalaciones"].is_array()) {
@@ -206,7 +230,6 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         }
     }
 
-    // 6) Descripción normalizada (lo que ve la API es lo que usa el algoritmo).
     json nodosJson = json::array();
     json aristasJson = json::array();
     for (int id = 0; id < grafo.cantidadNodos(); ++id) {
@@ -214,7 +237,7 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         nodosJson.push_back({{"id", nodo.id}, {"nombre", nodo.nombre}, {"lat", nodo.lat},
                              {"lng", nodo.lng}, {"x", nodo.x}, {"y", nodo.y}});
     }
-    for (const CalleVial &calle : grafo.todasLasCalles()) { // una entrada por calle
+    for (const CalleVial &calle : grafo.todasLasCalles()) {
         json geometria = json::array();
         for (const PuntoRuta &punto : calle.geometria) {
             geometria.push_back({punto.lat, punto.lng});
@@ -228,6 +251,7 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
         {"cargado", true},
         {"nombre", datos.value("nombre", std::string("Mapa"))},
         {"simulacion", datos.value("simulacion", false)},
+        {"fuente", datos.value("fuente", json::object())},
         {"bbox", {{"norte", norte}, {"sur", sur}, {"oeste", oeste}, {"este", este}}},
         {"nodos", nodosJson},
         {"aristas", aristasJson},
@@ -237,7 +261,12 @@ json construirMapa(const json &datos, GrafoVial &grafo) {
 
 } // namespace
 
-ServicioOperaciones::ServicioOperaciones() : contador(1000) {}
+ServicioOperaciones::ServicioOperaciones()
+    : contador(1000), rngFlota(std::random_device{}()) {}
+
+ServicioOperaciones::~ServicioOperaciones() {
+    detenerSimulacion();
+}
 
 std::string ServicioOperaciones::normalizarDepartamento(const std::string &valor) {
     std::string normalizado;
@@ -316,6 +345,7 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
     item["informe"] = registro.informe;
     item["justificacion"] = registro.justificacion;
     item["severidad"] = emergencia.getSeveridad();
+    item["severidad_etiqueta"] = emergencia.getSeveridadEtiqueta();
     item["departamentos"] = emergencia.getDepartamentos();
     if (emergencia.getConfianza() < 0.0) {
         item["confianza"] = nullptr;
@@ -324,13 +354,49 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
     }
     item["fecha"] = emergencia.getFechaHora();
     item["origen"] = registro.origen;
+    item["telefono"] = emergencia.getTelefonoReportante();
+    item["simulada"] = registro.simulada;
+    item["zona"] = registro.zonaId.empty() ? json(nullptr) : json(registro.zonaId);
+    item["zona_nombre"] =
+        registro.zonaNombre.empty() ? json(nullptr) : json(registro.zonaNombre);
+
     if (registro.tieneUbicacion) {
-        item["x"] = emergencia.getUbicacion().getX();
-        item["y"] = emergencia.getUbicacion().getY();
+        const coordenadas ubicacion = emergencia.getUbicacion();
+        item["x"] = ubicacion.getX();
+        item["y"] = ubicacion.getY();
+        if (zonas.tieneBbox()) {
+            const auto [lat, lng] = zonas.aGeografico(ubicacion);
+            item["lat"] = lat;
+            item["lng"] = lng;
+        } else {
+            item["lat"] = nullptr;
+            item["lng"] = nullptr;
+        }
     } else {
         item["x"] = nullptr;
         item["y"] = nullptr;
+        item["lat"] = nullptr;
+        item["lng"] = nullptr;
     }
+
+    json departamentoZona = nullptr;
+    if (!registro.zonaId.empty()) {
+        if (const ZonaCiudad *zona = zonas.porId(registro.zonaId)) {
+            // getDepartamentos() devuelve por valor: hay que guardar el vector una
+            // sola vez para que begin() y end() pertenezcan al mismo contenedor.
+            const std::vector<std::string> departamentosEmergencia =
+                emergencia.getDepartamentos();
+            for (const std::string &depto : zona->departamentos) {
+                if (std::find(departamentosEmergencia.begin(),
+                              departamentosEmergencia.end(),
+                              depto) != departamentosEmergencia.end()) {
+                    departamentoZona = depto;
+                    break;
+                }
+            }
+        }
+    }
+    item["departamento_zona"] = departamentoZona;
 
     json atenciones = json::object();
     bool todasAtendidas = true;
@@ -365,6 +431,37 @@ json ServicioOperaciones::aJson(const Registro &registro) const {
     return item;
 }
 
+json ServicioOperaciones::unidadAJson(const UnidadVista &unidad) const {
+    json item;
+    item["id"] = unidad.id;
+    item["nombre"] = unidad.id;
+    item["departamento"] = unidad.departamento;
+    item["estado"] = unidad.asignada ? "en servicio" : "disponible";
+    item["disponible"] = !unidad.asignada;
+    item["x"] = unidad.x;
+    item["y"] = unidad.y;
+    item["efectividad"] = unidad.efectividad;
+    item["velocidad"] = unidad.velocidad;
+    if (zonas.tieneBbox()) {
+        const auto [lat, lng] = zonas.aGeografico(coordenadas(unidad.x, unidad.y));
+        item["lat"] = lat;
+        item["lng"] = lng;
+        if (const ZonaCiudad *zona = zonas.porPunto(lat, lng)) {
+            item["zona"] = zona->id;
+            item["zona_nombre"] = zona->nombre;
+        } else {
+            item["zona"] = nullptr;
+            item["zona_nombre"] = nullptr;
+        }
+    } else {
+        item["lat"] = nullptr;
+        item["lng"] = nullptr;
+        item["zona"] = nullptr;
+        item["zona_nombre"] = nullptr;
+    }
+    return item;
+}
+
 void ServicioOperaciones::cargarUnidadesSinBloqueo(const std::string &ruta) {
     if (ruta.empty()) {
         return;
@@ -395,8 +492,16 @@ void ServicioOperaciones::cargarUnidadesSinBloqueo(const std::string &ruta) {
         const std::string id = item.value("id", "");
         if (!departamentoValido(departamento) || id.empty()) continue;
 
-        const int x = item.value("x", 0);
-        const int y = item.value("y", 0);
+        int x = item.value("x", 0);
+        int y = item.value("y", 0);
+        const bool tieneLatLng = item.contains("lat") && item.contains("lng") &&
+                                 esNumero(item["lat"]) && esNumero(item["lng"]);
+        if (tieneLatLng && zonas.tieneBbox()) {
+            const coordenadas conversion =
+                zonas.aCuadricula(item["lat"].get<double>(), item["lng"].get<double>());
+            x = conversion.getX();
+            y = conversion.getY();
+        }
         if (x < 0 || x > 1000 || y < 0 || y > 1000) continue;
 
         try {
@@ -440,12 +545,22 @@ bool ServicioOperaciones::cargarMapa(const std::string &ruta) {
     try {
         GrafoVial nuevo;
         json descripcion = construirMapa(datos, nuevo);
+
+        ZonasCiudad nuevasZonas;
+        nuevasZonas.cargar(datos);
+
         mapa = std::move(nuevo);
+        zonas = std::move(nuevasZonas);
         mapaJson = std::move(descripcion);
+        mapaJson["ciudad"] = zonas.ciudad();
+        mapaJson["zonas"] = zonas.aJson()["zonas"];
+        mapaJson["bbox"] = zonas.aJson()["bbox"];
         mapaCargado = true;
         recursos.setMapa(&mapa);
+        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
         std::cout << "Mapa cargado: " << mapa.cantidadNodos() << " nodos, "
-                  << mapa.cantidadAristas() << " calles (" << ruta << ").\n";
+                  << mapa.cantidadAristas() << " calles, " << zonas.todas().size()
+                  << " zonas (" << ruta << ").\n";
         return true;
     } catch (const std::exception &excepcion) {
         std::cerr << "Mapa inválido (" << ruta << "): " << excepcion.what() << "\n";
@@ -461,34 +576,66 @@ json ServicioOperaciones::obtenerMapa() const {
     return mapaJson;
 }
 
-void ServicioOperaciones::guardarUnidadesSinBloqueo() const {
-    if (unidadesFile.empty()) {
-        return;
-    }
-    json documento;
-    documento["unidades"] = json::array();
-    for (const UnidadVista &unidad : recursos.listarUnidades()) {
-        documento["unidades"].push_back({
-            {"id", unidad.id},
-            {"departamento", unidad.departamento},
-            {"x", unidad.x},
-            {"y", unidad.y},
-            {"efectividad", unidad.efectividad},
-            {"velocidad", unidad.velocidad},
-        });
-    }
-    std::ofstream archivo(unidadesFile);
-    if (!archivo) {
-        std::cerr << "No se pudo guardar el archivo de unidades: " << unidadesFile
-                  << "\n";
-        return;
-    }
-    archivo << documento.dump(2) << "\n";
+void ServicioOperaciones::configurarAuditoria(const std::string &url) {
+    auditoria.configurar(url);
 }
 
-json ServicioOperaciones::crearEmergencia(const json &datos) {
-    std::lock_guard<std::mutex> bloqueo(mutex);
+json ServicioOperaciones::estadoAuditoria() const {
+    return {
+        {"activa", auditoria.activa()},
+        {"conectada", auditoria.conectada()},
+        {"estado", auditoria.estado()},
+        {"error", auditoria.ultimoError()},
+    };
+}
 
+json ServicioOperaciones::obtenerAuditoria(const std::string &tipo,
+                                           const std::string &entidad,
+                                           const std::string &entidadId,
+                                           const std::string &texto, int limite,
+                                           int desplazamiento) const {
+    return auditoria.consultarEventos(tipo, entidad, entidadId, texto, limite,
+                                      desplazamiento);
+}
+
+json ServicioOperaciones::resumenAuditoria() const { return auditoria.resumenEventos(); }
+
+std::string ServicioOperaciones::exportarAuditoriaCsv(const std::string &tipo,
+                                                      const std::string &entidad,
+                                                      const std::string &entidadId,
+                                                      const std::string &texto) const {
+    return auditoria.exportarCsv(tipo, entidad, entidadId, texto);
+}
+
+std::string ServicioOperaciones::zonaDe(double lat, double lng) const {
+    if (const ZonaCiudad *zona = zonas.porPunto(lat, lng)) {
+        return zona->id;
+    }
+    return "";
+}
+
+std::pair<double, double> ServicioOperaciones::puntoEnZona(const ZonaCiudad &zona) {
+    const int total = mapa.cantidadNodos();
+    if (total > 0) {
+        std::uniform_int_distribution<int> distribucion(0, total - 1);
+        for (int intento = 0; intento < 500; ++intento) {
+            const NodoVial &nodo = mapa.obtenerNodo(distribucion(rngFlota));
+            if (!zona.contiene(nodo.lat, nodo.lng)) {
+                continue;
+            }
+            std::uniform_real_distribution<double> jitter(-0.0004, 0.0004);
+            const double lat = nodo.lat + jitter(rngFlota);
+            const double lng = nodo.lng + jitter(rngFlota);
+            if (zona.contiene(lat, lng)) {
+                return {lat, lng};
+            }
+            return {nodo.lat, nodo.lng};
+        }
+    }
+    return zonas.puntoAleatorioEnZona(zona, rngFlota);
+}
+
+json ServicioOperaciones::crearEmergenciaSinBloqueo(const json &datos) {
     const json clasificacion =
         datos.contains("clasificacion") && datos["clasificacion"].is_object()
             ? datos["clasificacion"]
@@ -522,10 +669,6 @@ json ServicioOperaciones::crearEmergencia(const json &datos) {
         agregarDepartamento(clasificacion["departamento"]);
     }
 
-    if (departamentos.empty()) {
-        throw ErrorOperacion(422, "La emergencia no tiene departamentos válidos.");
-    }
-
     std::string texto = datos.value("texto", "");
     const std::string transcripcion = datos.value("transcripcion", "");
     if (texto.empty()) texto = transcripcion;
@@ -538,21 +681,66 @@ json ServicioOperaciones::crearEmergencia(const json &datos) {
     const std::string origen = datos.value("origen", "texto");
 
     bool tieneUbicacion = false;
+    bool tieneLatLng = false;
     int x = 0;
     int y = 0;
-    if (datos.contains("x") && datos.contains("y") && esNumero(datos["x"]) &&
-        esNumero(datos["y"])) {
+    double lat = 0.0;
+    double lng = 0.0;
+    if (datos.contains("lat") && datos.contains("lng") && esNumero(datos["lat"]) &&
+        esNumero(datos["lng"])) {
+        lat = datos["lat"].get<double>();
+        lng = datos["lng"].get<double>();
+        if (zonas.tieneBbox() && !zonas.dentroDelMapa(lat, lng)) {
+            throw ErrorOperacion(422, "La ubicación está fuera del mapa de la ciudad.");
+        }
+        tieneUbicacion = true;
+        tieneLatLng = true;
+        if (zonas.tieneBbox()) {
+            const coordenadas conversion = zonas.aCuadricula(lat, lng);
+            x = conversion.getX();
+            y = conversion.getY();
+        }
+    } else if (datos.contains("x") && datos.contains("y") && esNumero(datos["x"]) &&
+               esNumero(datos["y"])) {
         x = datos["x"].get<int>();
         y = datos["y"].get<int>();
         tieneUbicacion = true;
+        if (zonas.tieneBbox()) {
+            const auto [latitud, longitud] = zonas.aGeografico(coordenadas(x, y));
+            lat = latitud;
+            lng = longitud;
+        }
     } else if (datos.contains("ubicacion") && datos["ubicacion"].is_object() &&
                datos["ubicacion"].contains("x") && datos["ubicacion"].contains("y")) {
         x = datos["ubicacion"]["x"].get<int>();
         y = datos["ubicacion"]["y"].get<int>();
         tieneUbicacion = true;
+        if (zonas.tieneBbox()) {
+            const auto [latitud, longitud] = zonas.aGeografico(coordenadas(x, y));
+            lat = latitud;
+            lng = longitud;
+        }
     }
-    if (tieneUbicacion && (x < 0 || x > 1000 || y < 0 || y > 1000)) {
+    if (tieneUbicacion && !tieneLatLng && (x < 0 || x > 1000 || y < 0 || y > 1000)) {
         throw ErrorOperacion(422, "Las coordenadas deben estar entre 0 y 1000.");
+    }
+
+    const ZonaCiudad *zona = nullptr;
+    if (datos.contains("zona") && datos["zona"].is_string()) {
+        zona = zonas.porId(datos["zona"].get<std::string>());
+    }
+    if (zona == nullptr && tieneUbicacion && zonas.tieneBbox()) {
+        zona = zonas.porPunto(lat, lng);
+    }
+    if (departamentos.empty() && zona != nullptr) {
+        for (const std::string &depto : zona->departamentos) {
+            if (departamentoValido(depto)) {
+                departamentos.push_back(depto);
+            }
+        }
+    }
+    if (departamentos.empty()) {
+        throw ErrorOperacion(422, "La emergencia no tiene departamentos válidos.");
     }
 
     double confianza = leerDouble(datos, "confianza", clasificacion, -1.0);
@@ -563,8 +751,7 @@ json ServicioOperaciones::crearEmergencia(const json &datos) {
     ++contador;
     const std::string id = "EMG-" + std::to_string(contador);
     const std::string reporteId = datos.value("reporte_id", id);
-    const std::string fecha =
-        datos.value("fecha", GeneradorDatos::fechaHoraActual());
+    const std::string fecha = datos.value("fecha", GeneradorDatos::fechaHoraActual());
 
     Emergencia emergencia;
     emergencia.setId(id);
@@ -574,9 +761,9 @@ json ServicioOperaciones::crearEmergencia(const json &datos) {
     emergencia.setSeveridadEtiqueta(
         severidad == 1 ? "Crítica"
                        : severidad == 2 ? "Alta"
-                                         : severidad == 3 ? "Media"
-                                                          : severidad == 4 ? "Baja"
-                                                                           : "Informativa");
+                                        : severidad == 3 ? "Media"
+                                                         : severidad == 4 ? "Baja"
+                                                                          : "Informativa");
     emergencia.setDepartamentoPrincipal(departamentos.front());
     emergencia.setDepartamentos(departamentos);
     emergencia.setConfianza(confianza);
@@ -606,9 +793,21 @@ json ServicioOperaciones::crearEmergencia(const json &datos) {
     registro.justificacion = justificacion;
     registro.origen = origen;
     registro.tieneUbicacion = tieneUbicacion;
+    registro.zonaId = zona != nullptr ? zona->id : "";
+    registro.zonaNombre = zona != nullptr ? zona->nombre : "";
+    registro.simulada = origen == "simulacion";
     registros[id] = registro;
 
-    return aJson(registros[id]);
+    const json item = aJson(registros[id]);
+    auditoria.guardarEmergencia(item);
+    auditoria.registrar(registro.simulada ? "simulacion" : "panel",
+                        "emergencia.creada", "emergencia", id, item, severidad);
+    return item;
+}
+
+json ServicioOperaciones::crearEmergencia(const json &datos) {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    return crearEmergenciaSinBloqueo(datos);
 }
 
 json ServicioOperaciones::listarEmergencias(const std::string &estado,
@@ -683,8 +882,6 @@ json ServicioOperaciones::atender(const std::string &id,
         if (registro.atenciones[normalizado]) {
             return aJson(registro);
         }
-        // Sin mapa vial no se asigna unidad (ni por distancia euclidiana): es un error
-        // de configuración y se informa antes de tocar la cola.
         if (!mapaCargado) {
             throw ErrorOperacion(
                 503, "Error de configuración: no hay un mapa vial cargado; no se puede asignar unidad.");
@@ -699,7 +896,6 @@ json ServicioOperaciones::atender(const std::string &id,
             double etaMin = -1.0;
             ResultadoAsignacion resultado = ResultadoAsignacion::SinRutaVial;
 
-            // Deshace la atención: la emergencia vuelve a su cola, pendiente.
             auto devolverACola = [&]() {
                 Usuario pendiente(registro.emergencia.getUbicacion(),
                                   registro.emergencia.getTelefonoReportante(),
@@ -709,16 +905,14 @@ json ServicioOperaciones::atender(const std::string &id,
             };
 
             try {
-                // Una emergencia sin ubicación no tiene nodo vial: no hay ruta posible.
                 if (registro.tieneUbicacion) {
                     resultado = recursos.asignarUnidadVial(usuario, idUnidad, rutaUnidad, etaMin);
                 }
             } catch (...) {
-                devolverACola(); // un error inesperado no debe perder la emergencia
+                devolverACola();
                 throw;
             }
             if (resultado == ResultadoAsignacion::SinRutaVial) {
-                // Ninguna unidad tiene ruta válida: la emergencia sigue pendiente.
                 devolverACola();
                 throw ErrorOperacion(
                     409, registro.tieneUbicacion
@@ -730,7 +924,6 @@ json ServicioOperaciones::atender(const std::string &id,
                 registro.ruta = rutaUnidad;
                 registro.etaMin = etaMin;
             }
-            // SinUnidadesLibres: comportamiento de siempre (atención registrada, sin unidad).
         }
         registro.atenciones[normalizado] = true;
     } else {
@@ -750,25 +943,52 @@ json ServicioOperaciones::atender(const std::string &id,
         gestor.registrarUsuario(usuario);
     }
 
-    return aJson(registro);
+    const json item = aJson(registro);
+    auditoria.guardarEmergencia(item);
+    auditoria.registrar(atendida ? "panel" : "panel",
+                        atendida ? "emergencia.atendida" : "emergencia.reabierta",
+                        "emergencia", id, item, registro.emergencia.getSeveridad());
+    if (!registro.unidad.empty()) {
+        for (const UnidadVista &unidad : recursos.listarUnidades()) {
+            if (unidad.id == registro.unidad) {
+                const json unidadJson = unidadAJson(unidad);
+                auditoria.guardarUnidad(unidadJson);
+                auditoria.registrar("core", "unidad.asignada", "unidad", unidad.id,
+                                    unidadJson, registro.emergencia.getSeveridad());
+                break;
+            }
+        }
+    }
+    return item;
 }
 
 json ServicioOperaciones::registrarUnidad(const std::string &departamento,
                                           const std::string &id, int x, int y,
-                                          double efectividad, double velocidad) {
+                                          double efectividad, double velocidad,
+                                          double lat, double lng) {
     std::lock_guard<std::mutex> bloqueo(mutex);
     const std::string normalizado = normalizarDepartamento(departamento);
     if (!departamentoValido(normalizado)) {
-        throw ErrorOperacion(422, "Departamento inv?lido.");
+        throw ErrorOperacion(422, "Departamento inválido.");
     }
     if (id.empty()) {
         throw ErrorOperacion(422, "La unidad debe tener un identificador.");
     }
-    if (x < 0 || x > 1000 || y < 0 || y > 1000) {
-        throw ErrorOperacion(422, "Las coordenadas deben estar entre 0 y 1000.");
-    }
     if (!std::isfinite(velocidad) || velocidad <= 0.0) {
         throw ErrorOperacion(422, "La velocidad debe ser un número finito mayor que cero.");
+    }
+
+    const bool tieneLatLng = lat != -1.0 && lng != -1.0;
+    if (tieneLatLng && zonas.tieneBbox()) {
+        if (!zonas.dentroDelMapa(lat, lng)) {
+            throw ErrorOperacion(422, "La ubicación de la unidad está fuera del mapa.");
+        }
+        const coordenadas conversion = zonas.aCuadricula(lat, lng);
+        x = conversion.getX();
+        y = conversion.getY();
+    }
+    if (x < 0 || x > 1000 || y < 0 || y > 1000) {
+        throw ErrorOperacion(422, "Las coordenadas deben estar entre 0 y 1000.");
     }
     try {
         recursos.registrarUnidad(normalizado, id, efectividad, velocidad,
@@ -779,37 +999,20 @@ json ServicioOperaciones::registrarUnidad(const std::string &departamento,
     guardarUnidadesSinBloqueo();
     for (const UnidadVista &unidad : recursos.listarUnidades()) {
         if (unidad.id == id) {
-            return {
-                {"id", unidad.id},
-                {"nombre", unidad.id},
-                {"departamento", unidad.departamento},
-                {"estado", "disponible"},
-                {"disponible", true},
-                {"x", unidad.x},
-                {"y", unidad.y},
-                {"efectividad", unidad.efectividad},
-                {"velocidad", unidad.velocidad},
-            };
+            const json item = unidadAJson(unidad);
+            auditoria.guardarUnidad(item);
+            auditoria.registrar("panel", "unidad.registrada", "unidad", id, item, 0);
+            return item;
         }
     }
-    throw ErrorOperacion(500, "La unidad se registr? pero no se pudo leer.");
+    throw ErrorOperacion(500, "La unidad se registró pero no se pudo leer.");
 }
 
 json ServicioOperaciones::listarUnidades() const {
     std::lock_guard<std::mutex> bloqueo(mutex);
     json unidades = json::array();
     for (const UnidadVista &unidad : recursos.listarUnidades()) {
-        json item;
-        item["id"] = unidad.id;
-        item["nombre"] = unidad.id;
-        item["departamento"] = unidad.departamento;
-        item["estado"] = unidad.asignada ? "en servicio" : "disponible";
-        item["disponible"] = !unidad.asignada;
-        item["x"] = unidad.x;
-        item["y"] = unidad.y;
-        item["efectividad"] = unidad.efectividad;
-        item["velocidad"] = unidad.velocidad;
-        unidades.push_back(item);
+        unidades.push_back(unidadAJson(unidad));
     }
     return unidades;
 }
@@ -827,7 +1030,232 @@ bool ServicioOperaciones::liberarUnidad(const std::string &id) {
             par.second.etaMin = -1.0;
         }
     }
+    for (const UnidadVista &unidad : recursos.listarUnidades()) {
+        if (unidad.id == id) {
+            const json item = unidadAJson(unidad);
+            auditoria.guardarUnidad(item);
+            auditoria.registrar("panel", "unidad.liberada", "unidad", id, item, 0);
+            break;
+        }
+    }
     return true;
+}
+
+void ServicioOperaciones::guardarUnidadesSinBloqueo() const {
+    if (unidadesFile.empty()) {
+        return;
+    }
+    json documento;
+    documento["unidades"] = json::array();
+    for (const UnidadVista &unidad : recursos.listarUnidades()) {
+        json item = {
+            {"id", unidad.id},
+            {"departamento", unidad.departamento},
+            {"x", unidad.x},
+            {"y", unidad.y},
+            {"efectividad", unidad.efectividad},
+            {"velocidad", unidad.velocidad},
+        };
+        if (zonas.tieneBbox()) {
+            const auto [lat, lng] = zonas.aGeografico(coordenadas(unidad.x, unidad.y));
+            item["lat"] = lat;
+            item["lng"] = lng;
+            if (const ZonaCiudad *zona = zonas.porPunto(lat, lng)) {
+                item["zona"] = zona->id;
+            }
+        }
+        documento["unidades"].push_back(item);
+    }
+    std::ofstream archivo(unidadesFile);
+    if (!archivo) {
+        std::cerr << "No se pudo guardar el archivo de unidades: " << unidadesFile
+                  << "\n";
+        return;
+    }
+    archivo << documento.dump(2) << "\n";
+}
+
+json ServicioOperaciones::guardarEncuesta(const json &datos) {
+    json item = {
+        {"id", datos.value("id", "")},
+        {"telefonoUsuario", datos.value("telefonoUsuario", "")},
+        {"departamento", datos.value("departamento", "")},
+        {"calificacion", datos.value("calificacion", 5)},
+        {"comentario", datos.value("comentario", "")},
+        {"emergencia_id", datos.value("emergencia_id", "")},
+    };
+    auditoria.guardarEncuesta(item);
+    auditoria.registrar("panel", "encuesta.creada", "encuesta", item.value("id", ""),
+                        item, 0);
+    return item;
+}
+
+bool ServicioOperaciones::eliminarEncuesta(const std::string &id) {
+    const bool ok = auditoria.eliminarEncuesta(id);
+    if (ok) {
+        auditoria.registrar("panel", "encuesta.eliminada", "encuesta", id,
+                            {{"id", id}}, 0);
+    }
+    return ok;
+}
+
+json ServicioOperaciones::listarEncuestas() const {
+    return auditoria.cargarEncuestas();
+}
+
+json ServicioOperaciones::generarEmergencias(int cantidad, const std::string &zona) {
+    json generadas = json::array();
+    const int total = std::max(0, std::min(500, cantidad));
+    for (int i = 0; i < total; ++i) {
+        if (!mapaCargado) {
+            break;
+        }
+        json datos = simulador.generar(zonas, mapa, zona);
+        if (!datos.is_object() || datos.empty()) {
+            break;
+        }
+        try {
+            generadas.push_back(crearEmergencia(datos));
+        } catch (const std::exception &excepcion) {
+            auditoria.registrar("simulacion", "simulacion.error", "emergencia", "",
+                                {{"mensaje", excepcion.what()}}, 0);
+            break;
+        }
+    }
+    simGeneradas += static_cast<long long>(generadas.size());
+    auditoria.registrar("simulacion", "simulacion.paso", "simulacion", "",
+                        {{"generadas", generadas.size()}, {"zona", zona}}, 0);
+    return {{"generadas", generadas.size()}, {"emergencias", generadas}};
+}
+
+void ServicioOperaciones::hiloSimulacion() {
+    while (!simDetener.load()) {
+        const int intervalo = simIntervalo.load();
+        for (int decima = 0; decima < intervalo * 10 && !simDetener.load(); ++decima) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        if (simDetener.load()) {
+            break;
+        }
+        try {
+            generarEmergencias(1);
+        } catch (const std::exception &excepcion) {
+            auditoria.registrar("simulacion", "simulacion.error", "simulacion", "",
+                                {{"mensaje", excepcion.what()}}, 0);
+        }
+    }
+    simActiva.store(false);
+}
+
+json ServicioOperaciones::iniciarSimulacion(int intervaloSegundos) {
+    std::lock_guard<std::mutex> bloqueo(simMutex);
+    if (simActiva.load()) {
+        return estadoSimulacion();
+    }
+    if (simHilo.joinable()) {
+        simHilo.join();
+    }
+    simIntervalo.store(std::max(5, std::min(3600, intervaloSegundos)));
+    simDetener.store(false);
+    simActiva.store(true);
+    simInicioEpoch.store(static_cast<long long>(std::time(nullptr)));
+    simHilo = std::thread([this]() { hiloSimulacion(); });
+    auditoria.registrar("panel", "simulacion.iniciada", "simulacion", "",
+                        {{"intervalo_seg", simIntervalo.load()}}, 0);
+    return estadoSimulacion();
+}
+
+json ServicioOperaciones::detenerSimulacion() {
+    simDetener.store(true);
+    if (simHilo.joinable()) {
+        if (simHilo.get_id() == std::this_thread::get_id()) {
+            simHilo.detach();
+        } else {
+            simHilo.join();
+        }
+    }
+    if (simActiva.load()) {
+        simActiva.store(false);
+        auditoria.registrar("panel", "simulacion.detenida", "simulacion", "",
+                            {{"generadas", simGeneradas.load()}}, 0);
+    }
+    return estadoSimulacion();
+}
+
+json ServicioOperaciones::estadoSimulacion() const {
+    json estado;
+    {
+        std::lock_guard<std::mutex> bloqueo(mutex);
+        estado = {
+            {"activa", simActiva.load()},
+            {"intervalo_seg", simIntervalo.load()},
+            {"generadas", simGeneradas.load()},
+            {"inicio", fechaHoraDesdeEpoch(simInicioEpoch.load())},
+            {"emergencias", registros.size()},
+        };
+    }
+    estado["zonas"] = zonas.todas().size();
+    estado["auditoria"] = estadoAuditoria();
+    return estado;
+}
+
+json ServicioOperaciones::regenerarFlota(int unidadesPorDepartamento, bool persistir) {
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    if (!mapaCargado) {
+        throw ErrorOperacion(503, "No hay mapa cargado para ubicar la flota.");
+    }
+    const int cantidad = std::max(1, std::min(20, unidadesPorDepartamento));
+    recursos = GestorRecursos();
+    recursos.setMapa(&mapa);
+        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
+
+    for (const std::string &departamento : DEPARTAMENTOS) {
+        const std::string prefijo = PREFIJO_DEPARTAMENTO(departamento);
+        for (int i = 0; i < cantidad; ++i) {
+            const ZonaCiudad *zona = zonas.zonaPonderada(rngFlota, departamento);
+            if (zona == nullptr) {
+                continue;
+            }
+            const auto [lat, lng] = puntoEnZona(*zona);
+            const coordenadas ubicacion =
+                zonas.aCuadricula(lat, lng);
+            std::uniform_real_distribution<double> efectividad(0.62, 0.96);
+            const int velocidad = 38 + (i % 4) * 4;
+            const std::string id = prefijo + "-" +
+                                   (i + 1 < 10 ? "0" : "") + std::to_string(i + 1);
+            try {
+                recursos.registrarUnidad(departamento, id, efectividad(rngFlota),
+                                         static_cast<double>(velocidad), ubicacion);
+            } catch (const std::exception &) {
+            }
+        }
+    }
+    if (persistir) {
+        guardarUnidadesSinBloqueo();
+    }
+
+    json unidades = json::array();
+    for (const UnidadVista &unidad : recursos.listarUnidades()) {
+        const json item = unidadAJson(unidad);
+        unidades.push_back(item);
+        auditoria.guardarUnidad(item);
+    }
+    auditoria.registrar("panel", "flota.regenerada", "flota", "",
+                        {{"unidades", unidades.size()}}, 0);
+    return {{"unidades", unidades}};
+}
+
+json ServicioOperaciones::inicializarOperacion(int unidadesPorDepartamento,
+                                               int emergenciasIniciales) {
+    reiniciar();
+    const json flota = regenerarFlota(unidadesPorDepartamento, true);
+    const json emergencias = generarEmergencias(emergenciasIniciales);
+    auditoria.registrar("panel", "operacion.inicializada", "sistema", "",
+                        {{"unidades", flota["unidades"].size()},
+                         {"emergencias", emergencias["generadas"]}},
+                        0);
+    return {{"unidades", flota["unidades"]}, {"emergencias", emergencias["emergencias"]},
+            {"generadas", emergencias["generadas"]}};
 }
 
 void ServicioOperaciones::reiniciar() {
@@ -837,7 +1265,167 @@ void ServicioOperaciones::reiniciar() {
     gestor = GestorDepartamentos();
     recursos = GestorRecursos();
     if (mapaCargado) {
-        recursos.setMapa(&mapa); // el gestor nuevo no conoce el mapa
+        recursos.setMapa(&mapa);
+        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
     }
     cargarUnidadesSinBloqueo(unidadesFile);
+    auditoria.limpiarEstado();
+    auditoria.registrar("panel", "sistema.reiniciado", "sistema", "", json::object(), 0);
+}
+
+json ServicioOperaciones::cargarEstadoDesdeBD() {
+    json emergencias = auditoria.cargarEmergencias();
+    json unidades = auditoria.cargarUnidades();
+    if (emergencias.empty() && unidades.empty()) {
+        return {{"cargado", false}};
+    }
+
+    std::lock_guard<std::mutex> bloqueo(mutex);
+    registros.clear();
+    gestor = GestorDepartamentos();
+    for (const json &item : emergencias) {
+        rehidratarEmergencia(item);
+    }
+    if (!unidades.empty()) {
+        recursos = GestorRecursos();
+        if (mapaCargado) {
+            recursos.setMapa(&mapa);
+        recursos.setRadioEnganche(RADIO_ENGANCHE_CIUDAD_KM);
+        }
+        for (const json &item : unidades) {
+            const std::string departamento =
+                normalizarDepartamento(item.value("departamento", ""));
+            if (!departamentoValido(departamento)) {
+                continue;
+            }
+            const int x = item.value("x", 0);
+            const int y = item.value("y", 0);
+            if (x < 0 || x > 1000 || y < 0 || y > 1000) {
+                continue;
+            }
+            try {
+                recursos.registrarUnidad(departamento, item.value("id", ""),
+                                         item.value("efectividad", 1.0),
+                                         item.value("velocidad", 30.0),
+                                         coordenadas(x, y));
+                if (item.value("estado", "disponible") == "en servicio") {
+                    recursos.marcarAsignada(item.value("id", ""), true);
+                }
+            } catch (const std::exception &) {
+            }
+        }
+    }
+    return {{"cargado", true}, {"emergencias", emergencias.size()},
+            {"unidades", unidades.size()}};
+}
+
+void ServicioOperaciones::rehidratarEmergencia(const json &item) {
+    auto textoSeguro = [&item](const char *clave, const std::string &defecto = "") {
+        if (!item.contains(clave) || item[clave].is_null() || !item[clave].is_string()) {
+            return defecto;
+        }
+        return item[clave].get<std::string>();
+    };
+    const std::string id = textoSeguro("id");
+    if (id.empty()) {
+        return;
+    }
+    Emergencia emergencia;
+    emergencia.setId(id);
+    emergencia.setTexto(textoSeguro("texto"));
+    emergencia.setTranscripcion(textoSeguro("transcripcion"));
+    const int severidad = item.value("severidad", 3);
+    emergencia.setSeveridad(severidad);
+    emergencia.setSeveridadEtiqueta(textoSeguro("severidad_etiqueta", "Media"));
+    std::vector<std::string> departamentos;
+    if (item.contains("departamentos") && item["departamentos"].is_array()) {
+        for (const json &depto : item["departamentos"]) {
+            if (depto.is_string()) {
+                departamentos.push_back(depto.get<std::string>());
+            }
+        }
+    }
+    emergencia.setDepartamentoPrincipal(departamentos.empty() ? "" : departamentos.front());
+    emergencia.setDepartamentos(departamentos);
+    emergencia.setConfianza(item.contains("confianza") && !item["confianza"].is_null()
+                                ? item["confianza"].get<double>()
+                                : -1.0);
+    emergencia.setRequiereRevision(emergencia.getConfianza() >= 0.0 &&
+                                   emergencia.getConfianza() < 0.55);
+    emergencia.setProveedor(textoSeguro("proveedor"));
+    emergencia.setModelo(textoSeguro("modelo"));
+    emergencia.setTelefonoReportante(textoSeguro("telefono"));
+    emergencia.setFechaHora(textoSeguro("fecha"));
+    const bool tieneUbicacion =
+        item.contains("x") && !item["x"].is_null() && item.contains("y") &&
+        !item["y"].is_null();
+    if (tieneUbicacion) {
+        emergencia.setUbicacion(coordenadas(item["x"].get<int>(), item["y"].get<int>()));
+    }
+
+    Registro registro;
+    registro.emergencia = emergencia;
+    registro.reporteId = textoSeguro("reporte_id", id);
+    registro.informe = textoSeguro("informe");
+    registro.justificacion = textoSeguro("justificacion");
+    registro.origen = textoSeguro("origen", "panel");
+    registro.tieneUbicacion = tieneUbicacion;
+    registro.zonaId = textoSeguro("zona");
+    registro.zonaNombre = textoSeguro("zona_nombre");
+    registro.simulada = item.value("simulada", false);
+    if (item.contains("unidad") && !item["unidad"].is_null()) {
+        registro.unidad = item["unidad"].get<std::string>();
+    }
+    if (item.contains("eta_min") && !item["eta_min"].is_null()) {
+        registro.etaMin = item["eta_min"].get<double>();
+    }
+    if (item.contains("ruta") && item["ruta"].is_object()) {
+        const json &ruta = item["ruta"];
+        registro.ruta.distanciaKm = ruta.value("distancia_km", 0.0);
+        if (ruta.contains("nodos") && ruta["nodos"].is_array()) {
+            for (const json &nodo : ruta["nodos"]) {
+                if (nodo.is_number_integer()) {
+                    registro.ruta.nodos.push_back(nodo.get<int>());
+                }
+            }
+        }
+        if (ruta.contains("puntos") && ruta["puntos"].is_array()) {
+            for (const json &punto : ruta["puntos"]) {
+                if (punto.is_array() && punto.size() == 2) {
+                    registro.ruta.puntos.push_back(
+                        PuntoRuta{punto[0].get<double>(), punto[1].get<double>()});
+                }
+            }
+        }
+    }
+    if (item.contains("atenciones") && item["atenciones"].is_object()) {
+        for (auto it = item["atenciones"].begin(); it != item["atenciones"].end(); ++it) {
+            registro.atenciones[it.key()] = it.value().get<bool>();
+        }
+    }
+    registros[id] = registro;
+
+    if (!registro.unidad.empty()) {
+        recursos.marcarAsignada(registro.unidad, true);
+    }
+    if (severidad >= 1 && severidad <= 5) {
+        for (const std::string &departamento : departamentos) {
+            const auto atencion = registro.atenciones.find(departamento);
+            if (atencion != registro.atenciones.end() && atencion->second) {
+                continue;
+            }
+            Usuario usuario(emergencia.getUbicacion(),
+                            emergencia.getTelefonoReportante(), severidad,
+                            departamento);
+            usuario.setId(id);
+            gestor.registrarUsuario(usuario);
+        }
+    }
+    if (id.rfind("EMG-", 0) == 0) {
+        try {
+            const int numero = std::stoi(id.substr(4));
+            contador = std::max(contador, numero);
+        } catch (const std::exception &) {
+        }
+    }
 }

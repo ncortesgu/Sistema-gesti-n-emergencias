@@ -118,6 +118,13 @@ void GestorRecursos::setMapa(const GrafoVial *nuevoMapa) {
     mapa = nuevoMapa;
 }
 
+void GestorRecursos::setRadioEnganche(double km) {
+    if (!std::isfinite(km) || km <= 0.0) {
+        throw std::invalid_argument("El radio de enganche debe ser finito y positivo.");
+    }
+    radioEngancheKm = km;
+}
+
 bool GestorRecursos::asignarUnidad(Usuario& usuario, std::string& idUnidad) {
     const std::string departamento = usuario.getDepartamento();
 
@@ -190,9 +197,9 @@ ResultadoAsignacion GestorRecursos::asignarUnidadVial(Usuario& usuario, std::str
         return ResultadoAsignacion::SinUnidadesLibres;
     }
 
-    // Nodo de la emergencia: -1 si queda a más de RADIO_ENGANCHE_KM de toda calle.
+    // Nodo de la emergencia: -1 si queda a más de radioEngancheKm de toda calle.
     const int nodoEmergencia =
-        mapa->nodoMasCercano(usuario.getUbicacion(), RADIO_ENGANCHE_KM);
+        mapa->nodoMasCercano(usuario.getUbicacion(), radioEngancheKm);
 
     Unidad* mejorUnidad = nullptr;
     double mejorTiempo = 0.0;
@@ -214,7 +221,7 @@ ResultadoAsignacion GestorRecursos::asignarUnidadVial(Usuario& usuario, std::str
         if (!std::isfinite(velocidad) || velocidad <= 0.0) {
             continue;
         }
-        const int nodoUnidad = mapa->nodoMasCercano(unidad.getUbicacion(), RADIO_ENGANCHE_KM);
+        const int nodoUnidad = mapa->nodoMasCercano(unidad.getUbicacion(), radioEngancheKm);
         if (nodoUnidad < 0) {
             continue; // la unidad está fuera de la red vial
         }
@@ -278,6 +285,18 @@ std::vector<UnidadVista> GestorRecursos::listarUnidades() const {
         }
     }
     return lista;
+}
+
+bool GestorRecursos::marcarAsignada(const std::string& idUnidad, bool asignada) {
+    for (auto& par : recursos) {
+        for (auto& unidad : par.second) {
+            if (unidad.getId() == idUnidad) {
+                unidad.setAsignada(asignada);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 // Liberar una unidad por su identificador
