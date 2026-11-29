@@ -686,7 +686,9 @@ namespace {
 const char *FILTROS_SQL =
     " WHERE ($1 = '' OR e.accion ILIKE '%' || $1 || '%') "
     " AND ($2 = '' OR e.modulo = $2) "
-    " AND ($3 = '' OR e.referencia = $3) "
+    " AND ($3 = '' OR e.referencia ILIKE '%' || $3 || '%' "
+    "      OR EXISTS (SELECT 1 FROM auditoria.campos c WHERE c.evento_id=e.id "
+    "                 AND c.valor ILIKE '%' || $3 || '%')) "
     " AND ($4 = '' OR e.descripcion ILIKE '%' || $4 || '%' "
     "      OR e.accion ILIKE '%' || $4 || '%' OR e.referencia ILIKE '%' || $4 || '%' "
     "      OR EXISTS (SELECT 1 FROM auditoria.campos c WHERE c.evento_id=e.id "

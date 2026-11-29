@@ -3760,7 +3760,7 @@ function renderAuditView() {
         <div class="filter-grid">
           <label class="field"><span class="field-label">Tipo</span><input class="input" data-field="audit-tipo" value="${escapeHtml(audit.filters.tipo)}" placeholder="emergencia.creada"></label>
           <label class="field"><span class="field-label">Entidad</span><input class="input" data-field="audit-entidad" value="${escapeHtml(audit.filters.entidad)}" placeholder="emergencia, unidad?"></label>
-          <label class="field"><span class="field-label">ID</span><input class="input" data-field="audit-id" value="${escapeHtml(audit.filters.entidadId)}" placeholder="EMG-1001"></label>
+          <label class="field"><span class="field-label">ID o referencia</span><input class="input" data-field="audit-id" value="${escapeHtml(audit.filters.entidadId)}" placeholder="EMG-1001, AMB-01, ENC-1001"></label>
           <label class="field"><span class="field-label">Texto</span><input class="input" data-field="audit-q" value="${escapeHtml(audit.filters.q)}" placeholder="zona, actor, descripción?"></label>
         </div>
         <div class="sim-actions">
@@ -4832,6 +4832,12 @@ function handleChange(event) {
 }
 
 function handleKeydown(event) {
+  const field = event.target?.dataset?.field || '';
+  if (event.key === 'Enter' && field.startsWith('audit-')) {
+    event.preventDefault();
+    applyAuditFilters();
+    return;
+  }
   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && event.target.id === 'intake-text') {
     event.preventDefault();
     const form = document.getElementById('intake-form');
