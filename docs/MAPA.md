@@ -68,8 +68,9 @@ La asignación de una unidad:
 5. Devuelve `ruta.puntos` (trazado lat/lng) y `eta_min` para que el panel pinte la
    polilínea.
 
-Si ninguna unidad tiene ruta, la emergencia **sigue pendiente** y se devuelve `409`; no se
-estima una distancia en línea recta.
+Si ninguna unidad tiene ruta, la atención manual devuelve `409`; el **auto-despacho**
+usa como último recurso la mejor unidad por distancia directa para que la crisis no quede
+sin atender. En ese caso el panel dibuja una línea simple unidad → emergencia.
 
 ## 4. Simulación aleatoria
 

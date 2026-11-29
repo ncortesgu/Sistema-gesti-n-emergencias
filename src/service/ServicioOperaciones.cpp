@@ -1399,6 +1399,18 @@ void ServicioOperaciones::despacharSinBloqueo() {
                 gestor.registrarUsuario(usuario);
                 continue;
             }
+            if (resultado == ResultadoAsignacion::SinRutaVial) {
+                // Último recurso para que ninguna crisis quede sin atender: se
+                // asigna la mejor unidad libre por distancia directa. El panel
+                // dibuja una línea simple entre la unidad y la emergencia.
+                std::string idDirecto;
+                if (recursos.asignarUnidad(usuario, idDirecto)) {
+                    idUnidad = idDirecto;
+                    ruta = Ruta();
+                    etaMin = -1.0;
+                    resultado = ResultadoAsignacion::Asignada;
+                }
+            }
             if (resultado != ResultadoAsignacion::Asignada) {
                 gestor.registrarUsuario(usuario);
                 continue;
