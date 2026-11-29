@@ -1,6 +1,7 @@
-# Auditoría en PostgreSQL (normalizada)
+# Auditoría en PostgreSQL (normalizada) — v2.0
 
-El historial local se reemplazó por un registro en PostgreSQL. El diseño está
+> **Versión 2.0 — noviembre de 2026.**
+> El historial local se reemplazó por un registro en PostgreSQL. El diseño está
 **normalizado hasta 3FN** y el texto de cada evento está escrito en lenguaje natural.
 
 ## 1. Por qué cumple 1FN, 2FN y 3FN
@@ -126,3 +127,10 @@ El esquema se crea con `db/init/001_esquema.sql`, `002_auditoria.sql` y
 docker compose down -v
 docker compose up -d postgres core
 ```
+
+---
+
+## 8. Declaración de uso de IA
+
+La estimación global del proyecto es **≈ 80 % con asistencia de IA**. El desglose y la
+metodología están en [DECLARACION_IA.md](DECLARACION_IA.md).

@@ -1,4 +1,6 @@
-# Mapa real de Bogotá D.C.
+# Mapa real de Bogotá D.C. — v2.0
+
+> **Versión 2.0 — noviembre de 2026.**
 
 El mapa táctico dejó de ser una cuadrícula sintética de 0–1000. Ahora usa las **localidades
 reales** y la **red vial arterial** de Bogotá, y el motor sigue calculando rutas con
@@ -141,3 +143,10 @@ MINUTOS_POR_SEGUNDO=1
 - IDECA para los polígonos de localidades.
 
 La atribución aparece en la esquina del mapa y en este documento.
+
+---
+
+## 7. Uso de IA
+
+El proyecto declara **≈ 80 % de asistencia de IA**. El desglose por componente está en
+[DECLARACION_IA.md](DECLARACION_IA.md).

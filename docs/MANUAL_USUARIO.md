@@ -1,8 +1,9 @@
-# Manual de usuario — Sistema de Gestión de Emergencias (SGE)
+# Manual de usuario — Sistema de Gestión de Emergencias (SGE) v2.0
 
+> **Versión 2.0 — noviembre de 2026.**
 > Guía práctica para usar el sistema: qué hace cada pantalla, cómo se reporta una
-> emergencia, cómo se atienden las colas y qué significa cada dato.
-> Para el detalle técnico de las estructuras de datos ver
+> emergencia, cómo se atienden las colas, cómo se mueven las unidades y qué significa
+> cada dato. Para el detalle técnico de las estructuras de datos ver
 > [ESTRUCTURAS_DATOS.md](ESTRUCTURAS_DATOS.md).
 
 ---
@@ -123,18 +124,24 @@ Barra lateral (6 secciones + configuración):
 - La tabla muestra una fila por emergencia activa, ordenada por **prioridad**: primero la
   más grave. El número de la izquierda (01, 02, …) es el orden de atención.
 - **Filtros**: por departamento, por severidad y por texto (busca ID, descripción o unidad).
-- Cada fila muestra: severidad, chips de los departamentos, hora, coordenadas, confianza y
-  la **unidad asignada** (si el backend asignó alguna).
-- **Atender**: marca la emergencia como atendida **en ese departamento**. Atender en
-  bomberos no cierra la cola de ambulancia: cada departamento mantiene su propio estado.
-  La emergencia desaparece de la vista cuando **todos** sus departamentos la atienden.
-- **Detalle**: abre la ficha completa de la emergencia.
+- Cada fila muestra: severidad, chips de los departamentos, hora, zona, confianza y la
+  **unidad asignada** (si el backend asignó alguna).
+- El **auto-despacho** puede mostrar `EN CAMINO · AMB-01 · 18 s` o
+  `ATENDIENDO · BOM-02 · 9 s`; al terminar, la emergencia se marca atendida y la unidad
+  queda disponible.
+- **Atender**: cierre manual de la atención **en ese departamento**. Atender en bomberos no
+  cierra la cola de ambulancia: cada departamento mantiene su propio estado.
+- **Detalle**: abre la ficha completa, con la ruta, la unidad, el ETA y el estado por
+  departamento.
 
 ### 3.3 Mapa real de Bogotá (Mapa)
 
 - Localidades reales y red vial arterial (Datos Abiertos Bogotá). Las teselas de
   OpenStreetMap son opcionales.
-- Marcadores de emergencia por severidad, unidades y **ruta Dijkstra** con ETA.
+- Marcadores de emergencia por severidad, unidades y **ruta Dijkstra resaltada** con halo,
+  línea del color del departamento y punto de destino.
+- Las unidades **se mueven** por la ruta mientras están en camino; el marcador cambia a
+  `ATENDIENDO` cuando llegan.
 - Filtros de severidad y departamento: solo cambian la vista, no las colas reales.
 - Panel **Simulación**: iniciar/detener, generar un lote, regenerar la flota y reiniciar la
   operación completa.
@@ -154,13 +161,32 @@ Barra lateral (6 secciones + configuración):
 
 ### 3.5 Auditoría (Auditoría)
 
-- Registro **append-only** en PostgreSQL: cada emergencia, atención, unidad, encuesta y
-  evento de simulación queda guardado.
-- Filtros por tipo, entidad, ID y texto; paginación y detalle JSON.
+- Registro **append-only** en PostgreSQL, normalizado hasta **3FN**: cada emergencia,
+  atención, unidad, encuesta y evento de simulación queda guardado en filas atómicas.
+- Cada fila resume el hecho en lenguaje natural, por ejemplo:
+  `La unidad AMB-01 terminó de atender la emergencia EMG-1001 en bomberos.`
+- Filtros por tipo, entidad, **ID o referencia** y texto. En el campo de ID puedes escribir
+  `EMG-1001`, `AMB-01` o `ENC-1001`; también funciona con **Enter**.
+- El detalle muestra una tabla **Campo / Antes / Después**, no un bloque JSON.
 - **Exportar CSV** descarga hasta 5000 eventos con los filtros actuales.
 - La tabla no se puede editar ni borrar desde la aplicación; los triggers lo impiden.
 
-### 3.6 Configuración (enlace ⚙)
+### 3.6 Base de datos y reinicio
+
+- La base guarda el estado operativo y la auditoría en PostgreSQL.
+- Para empezar de cero con el esquema v2.0:
+
+```powershell
+docker compose down -v
+docker compose up -d postgres core clasificador
+```
+
+`down -v` elimina el volumen anterior. La base se vuelve a crear con `db/init/`.
+
+> Si vienes de una versión con JSONB, este paso es obligatorio: el esquema cambió a
+> tablas normalizadas.
+
+### 3.7 Configuración (enlace ⚙)
 
 - **Conexión**: URL base de la API y rutas. Normalmente se deja vacío porque el panel usa el
   mismo origen.
@@ -296,8 +322,17 @@ curl.exe -X POST http://127.0.0.1:8100/api/emergencias/EMG-1001/atender `
 
 ---
 
-## 7. Referencias
+## 7. Uso de inteligencia artificial
+
+El equipo declara que aproximadamente el **80 % del proyecto** se desarrolló con asistencia
+de IA. La distribución por componente, las herramientas usadas y el trabajo realizado por
+el equipo están en [DECLARACION_IA.md](DECLARACION_IA.md).
+
+## 8. Referencias
 
 - Guía técnica: [README_EMERGENCIAS.md](../README_EMERGENCIAS.md)
 - Estructuras de datos: [ESTRUCTURAS_DATOS.md](ESTRUCTURAS_DATOS.md)
+- Mapa y rutas: [MAPA.md](MAPA.md)
+- Auditoría y normalización: [AUDITORIA.md](AUDITORIA.md)
+- Declaración de IA: [DECLARACION_IA.md](DECLARACION_IA.md)
 - Guía de instalación y API: [README.md](../README.md)

@@ -1,5 +1,6 @@
-# Estructuras de datos: qué se eligió, por qué y cómo se usa
+# Estructuras de datos: qué se eligió, por qué y cómo se usa — v2.0
 
+> **Versión 2.0 — noviembre de 2026.**
 > Documento explicativo del proyecto **Sistema de Gestión de Emergencias (SGE)**.
 > La práctica exige integrar al menos tres estructuras lineales (arreglos dinámicos, pilas,
 > colas, colas circulares, colas con prioridad). El SGE usa las tres primeras y suma tres
@@ -255,3 +256,11 @@ Detalle completo: [`AUDITORIA.md`](AUDITORIA.md).
 Documentos relacionados: [Manual de usuario](MANUAL_USUARIO.md) · [Mapa](MAPA.md) ·
 [Auditoría](AUDITORIA.md) · [README](../README.md) ·
 [Guía técnica](../README_EMERGENCIAS.md)
+
+---
+
+## 10. Declaración de uso de IA
+
+El equipo estima que aproximadamente el **80 % del proyecto** se desarrolló con asistencia
+de IA. El detalle por componente y la justificación están en
+[DECLARACION_IA.md](DECLARACION_IA.md).

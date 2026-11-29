@@ -1,6 +1,8 @@
-# Sistema de gestión de emergencias
+# Sistema de gestión de emergencias — v2.0
 
+> **Versión 2.0 — noviembre de 2026.**
 > Guía rápida para compañeros y conexión del frontend: [`README.md`](README.md).
+> Declaración de uso de IA: [`docs/DECLARACION_IA.md`](docs/DECLARACION_IA.md).
 
 Extensión del proyecto de estructuras de datos para recibir emergencias por texto o voz,
 clasificarlas en **gravedad** y **organismo responsable**, y encolarlas en las colas de

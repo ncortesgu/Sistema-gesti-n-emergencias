@@ -1,4 +1,6 @@
-# Sistema de gestión de emergencias (SGE)
+# Sistema de gestión de emergencias (SGE) — versión 2.0
+
+> **Versión 2.0 — noviembre de 2026.**
 
 Recibe reportes de emergencias **por texto o voz**, los clasifica automáticamente por
 **gravedad** y **organismo responsable**, y los encola en las **colas de prioridad** de cada
@@ -11,6 +13,21 @@ calcula encuestas de satisfacción con un **ABB** y audita todo en **PostgreSQL*
 - **Mapa real:** [`docs/MAPA.md`](docs/MAPA.md)
 - **Auditoría PostgreSQL:** [`docs/AUDITORIA.md`](docs/AUDITORIA.md)
 - **Guía técnica:** [`README_EMERGENCIAS.md`](README_EMERGENCIAS.md)
+- **Cambios de la versión:** [`CHANGELOG.md`](CHANGELOG.md)
+
+---
+
+## Versión 2.0
+
+Esta entrega agrega sobre la versión inicial:
+
+- mapa real de Bogotá con localidades y red vial;
+- rutas calculadas con **Dijkstra** y asignación automática de unidades;
+- auto-despacho y auto-resolución con unidades que se mueven por el mapa;
+- simulador de emergencias por localidad;
+- encuestas de satisfacción con **ABB**;
+- auditoría en **PostgreSQL normalizada hasta 3FN**, con descripciones en lenguaje natural;
+- panel `#/auditoria` con búsqueda por ID, detalle Campo / Antes / Después y exportación CSV.
 
 ---
 
@@ -53,7 +70,8 @@ descartadas está en [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md).
 | [`docs/MANUAL_USUARIO.md`](docs/MANUAL_USUARIO.md) | Manual de usuario: instalación, panel web, consola C++, API y problemas frecuentes. |
 | [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md) | Qué y por qué se eligió cada estructura de datos, y cómo se usa. |
 | [`docs/MAPA.md`](docs/MAPA.md) | Datos reales de Bogotá, zonas por departamento, grafo, Dijkstra y simulación. |
-| [`docs/AUDITORIA.md`](docs/AUDITORIA.md) | Esquema PostgreSQL, triggers, hash encadenado, consultas y API. |
+| [`docs/AUDITORIA.md`](docs/AUDITORIA.md) | Esquema PostgreSQL normalizado, triggers, hash encadenado, consultas y API. |
+| [`docs/DECLARACION_IA.md`](docs/DECLARACION_IA.md) | Declaración de uso de inteligencia artificial para la entrega. |
 | [`README_EMERGENCIAS.md`](README_EMERGENCIAS.md) | Guía técnica de la integración con el clasificador y el panel. |
 | Documentación en línea del código | Comentarios `/** ... */` (estilo Doxygen) en las cabeceras C++ y JSDoc en `app.js`. |
 
@@ -62,22 +80,24 @@ descartadas está en [`docs/ESTRUCTURAS_DATOS.md`](docs/ESTRUCTURAS_DATOS.md).
 Por exigencia de la práctica se declara el porcentaje del proyecto desarrollado con ayuda
 de herramientas de inteligencia artificial:
 
-**Estimación: ≈ 70 % del proyecto fue desarrollado con asistencia de IA.**
+**Estimación: ≈ 80 % del proyecto fue desarrollado con asistencia de IA.**
 
 | Componente | Estimación con IA | Aporte manual del equipo |
 |---|---|---|
-| Modelos y clases base C++ (`model/`) | ~60 % | Modelo de dominio y lógica de prioridad |
-| Servicios C++ (`service/`) | ~80 % | Integración con el clasificador y las colas de prioridad |
-| Clasificador Python (`servicios/clasificador/`) | ~85 % | Prompts, reglas de negocio y guardarraíles |
-| Panel web (`Panel-de-Emergencias-Pixel/`) | ~75 % | Diseño de interfaz, accesibilidad y consistencia visual |
+| Modelos y clases base C++ (`model/`) | ~75 % | Modelo de dominio, relaciones y decisiones de diseño |
+| Servicios C++ (`service/`) | ~85 % | Integración de colas, grafo, auto-despacho y depuración |
+| Clasificador Python (`servicios/clasificador/`) | ~85 % | Prompts, reglas de negocio, guardarraíles y pruebas |
+| Panel web y Leaflet (`Panel-de-Emergencias-Pixel/`) | ~85 % | Diseño de interfaz, accesibilidad y validación visual |
+| PostgreSQL, triggers y auditoría | ~85 % | Revisión del modelo, normalización y consultas de prueba |
 | Documentación | ~90 % | Verificación contra el código real y redacción final |
-| Docker, scripts y configuración | ~70 % | Pruebas de integración local y ajustes de puertos |
+| Docker, scripts y configuración | ~80 % | Pruebas de integración, puertos y puesta en marcha |
 
 La estimación se calculó por volumen de código y tiempo de trabajo: se contabilizó como
 «IA» el código y el texto generados por el asistente, y como manual la escritura del modelo
 de dominio, la integración entre módulos, la depuración, las pruebas (`pytest`), la
 compilación con CMake y la decisión de qué estructura usar en cada punto. El equipo revisó
-y corrigió personalmente todo el material generado antes de incluirlo.
+y corrigió personalmente todo el material generado antes de incluirlo. El detalle está en
+[`docs/DECLARACION_IA.md`](docs/DECLARACION_IA.md).
 
 ---
 
